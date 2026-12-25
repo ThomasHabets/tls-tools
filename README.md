@@ -97,6 +97,9 @@ Connection: resume
   ALPN protocol:    None
   Early data:       Not attempted
   Total time:       10.757ms
+
+$ tls-shake client-cert.testserver.host --http-get /
+Error: received fatal alert: CertificateRequired
 ```
 
 ## tls-cross-resume

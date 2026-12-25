@@ -23,7 +23,7 @@ struct Opt {
     #[clap(long, help = "Use TLS 1.3.")]
     tls13: bool,
 
-    #[clap(long, default_value = "false", help = "Allow sending early data.")]
+    #[clap(long, default_value = "false", help = "Disable sending early data.")]
     disable_early_data: bool,
 
     #[clap(
@@ -128,20 +128,21 @@ fn main() -> Result<()> {
     let request = if let Some(url) = opt.http_get {
         Some(format!(
             "GET {url} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n"
-        ))
+        ).into_bytes())
     } else if let Some(data) = opt.early_data {
-        Some(std::fs::read_to_string(data)?)
+        Some(std::fs::read(data)?)
     } else {
         None
     };
+    let host = rustls::pki_types::ServerName::try_from(opt.addr)?;
     let res = tls_tools::shake::shake(
         "initial",
         config.clone(),
-        host,
+        host.clone(),
         &hostport,
         request.as_deref(),
         opt.contents,
-        opt.disable_early_data,
+        !opt.disable_early_data,
     )?;
     if opt.json {
         println!("{}", serde_json::to_string(&res)?);
@@ -156,11 +157,11 @@ fn main() -> Result<()> {
         let res = tls_tools::shake::shake(
             "resume",
             config.clone(),
-            host,
+            host.clone(),
             &hostport,
             request.as_deref(),
             opt.contents,
-            opt.disable_early_data,
+            !opt.disable_early_data,
         )?;
         if opt.json {
             println!("{}", serde_json::to_string(&res)?);

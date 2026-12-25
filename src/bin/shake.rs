@@ -75,7 +75,7 @@ impl core::fmt::Display for ConnectionResult {
     reason = "Each flag is an independent CLI switch"
 )]
 struct Opt {
-    #[clap(short, default_value = "info")]
+    #[clap(short, default_value = "warn")]
     verbose: log::LevelFilter,
 
     #[clap(long, help = "Output results in JSON format.", default_value = "false")]

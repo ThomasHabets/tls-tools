@@ -65,6 +65,7 @@ impl std::fmt::Display for TlsVersion {
 
 /// Test if a TLS session from one hostname resumes on another that needs mTLS.
 #[derive(Parser)]
+#[command(version, after_help = "<https://github.com/ThomasHabets/tls-tools>")]
 struct Opt {
     /// Server to obtain the session from, as host:port.
     #[arg(long, value_name = "HOST:PORT")]

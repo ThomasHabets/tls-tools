@@ -21,7 +21,7 @@ use std::net::TcpStream;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use log::info;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -220,10 +220,7 @@ impl Outcome {
     }
     fn into_verdict(self) -> Verdict {
         match self {
-            Outcome::Data(_) => Verdict::Ok,
-            Outcome::Idle => Verdict::Ok,
-            Outcome::Empty => Verdict::Ok,
-            Outcome::Rejected(_) => Verdict::Ok,
+            Outcome::Data(_) | Outcome::Idle | Outcome::Empty | Outcome::Rejected(_) => Verdict::Ok,
             Outcome::ConnectionFailed(addr, e) => {
                 Verdict::Inconclusive(Inconclusive::ConnectionFailed(addr, e))
             }
@@ -260,7 +257,6 @@ struct Attempt {
 
 #[derive(Debug)]
 enum Inconclusive {
-    HandshakeFailed,
     NoCertNeeded,
     Rejected,
     ResumedButRejected,
@@ -275,10 +271,7 @@ enum Verdict {
 
 impl Verdict {
     fn is_ok(&self) -> bool {
-        match self {
-            Self::Ok => true,
-            _ => false,
-        }
+        matches!(self, Self::Ok)
     }
 }
 
@@ -314,7 +307,7 @@ impl Test {
                 return Ok(Attempt {
                     kind: None,
                     outcome: Outcome::ConnectionFailed(addr, e),
-                })
+                });
             }
         };
         sock.set_read_timeout(Some(self.timeout))?;
@@ -511,8 +504,7 @@ fn main() -> Result<()> {
     let pb = indicatif::ProgressBar::new(
         c1.len()
             .checked_mul(c2.len())
-            .map(|v| v.checked_mul(versions.len()))
-            .flatten()
+            .and_then(|v| v.checked_mul(versions.len()))
             .expect("cartesian overflow") as u64,
     );
 
@@ -537,6 +529,12 @@ fn main() -> Result<()> {
                         inconclusive += 1;
                         info!(
                             "{version} {connect1} {connect2}  => INCONCLUSIVE: not resumed, yet accepted without a client certificate, unlike step 2"
+                        );
+                    }
+                    Verdict::Inconclusive(Inconclusive::ConnectionFailed(addr, ref error)) => {
+                        inconclusive += 1;
+                        info!(
+                            "{version} {connect1} {connect2}  => INCONCLUSIVE: ConnectionFailed({addr:?}, {error:?})"
                         );
                     }
                     Verdict::Inconclusive(ref other) => {

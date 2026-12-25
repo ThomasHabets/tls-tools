@@ -140,9 +140,11 @@ pub fn shake(
             .negotiated_cipher_suite()
             .ok_or(Error::msg("no cipher?"))?
     );
-    res.alpn = stream.conn.alpn_protocol().map(|s| {
-        String::from_utf8(s.to_vec()).expect("ALPN protocol failed to translate to string")
-    });
+    res.alpn = stream
+        .conn
+        .alpn_protocol()
+        .map(|s| String::from_utf8(s.to_vec()))
+        .transpose()?;
     res.key_exchange = stream.conn.negotiated_key_exchange_group().map_or_else(
         || "None (probably because resuming TLS 1.2)".to_string(),
         |g| format!("{:?}", g.name()),

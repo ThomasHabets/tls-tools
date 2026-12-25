@@ -27,3 +27,7 @@ path = "src/bin/cross-resume.rs"
 [[bin]]
 name = "tls-shake"
 path = "src/bin/shake.rs"
+
+[lib]
+name = "tls_tools"
+path = "src/lib.rs"

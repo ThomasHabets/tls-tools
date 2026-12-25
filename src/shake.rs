@@ -62,10 +62,15 @@ pub struct ConnectionResult {
     /// and absent when no request was supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_line: Option<String>,
-    /// Milliseconds spent sending any post-handshake request bytes and reading
+    /// Time spent sending any post-handshake request bytes and reading
     /// the response. Absent when no request was supplied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_time_ms: Option<f64>,
+    #[serde(
+        default,
+        rename = "request_time_ms",
+        with = "milliseconds::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_time: Option<Duration>,
     /// UTF-8 response text after the first line, present only when a request
     /// was supplied and `dump_contents` was enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,7 +95,7 @@ impl ConnectionResult {
             total_time: Duration::ZERO,
             alpn: None,
             first_line: None,
-            request_time_ms: None,
+            request_time: None,
             contents: None,
         }
     }
@@ -110,7 +115,33 @@ mod milliseconds {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         let ms = f64::deserialize(deserializer)?;
-        Duration::try_from_secs_f64(ms / 1000.0).map_err(D::Error::custom)
+        from_ms(ms).map_err(D::Error::custom)
+    }
+
+    fn from_ms(ms: f64) -> Result<Duration, std::time::TryFromFloatSecsError> {
+        Duration::try_from_secs_f64(ms / 1000.0)
+    }
+
+    pub mod optional {
+        use super::*;
+        use serde::Serialize;
+
+        #[expect(clippy::ref_option, reason = "Serde passes a reference to the field")]
+        pub fn serialize<S: Serializer>(
+            duration: &Option<Duration>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            duration.map(value).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Duration>, D::Error> {
+            Option::<f64>::deserialize(deserializer)?
+                .map(from_ms)
+                .transpose()
+                .map_err(D::Error::custom)
+        }
     }
 }
 
@@ -182,8 +213,8 @@ impl core::fmt::Display for ConnectionResult {
         } else {
             writeln!(f, "  Early data:       Not attempted")?;
         }
-        if let Some(rt) = &self.request_time_ms {
-            writeln!(f, "  Request time:     {rt:.3}ms")?;
+        if let Some(rt) = self.request_time {
+            writeln!(f, "  Request time:     {:.3}ms", milliseconds::value(rt))?;
         }
         if let Some(firstline) = &self.first_line {
             writeln!(f, "  Reply first line: {firstline}")?;
@@ -324,7 +355,7 @@ pub fn shake_with_stream(
             }
             Some(r.replace(['\r', '\n'], ""))
         };
-        res.request_time_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+        res.request_time = Some(start.elapsed());
     }
 
     res.total_time = start_total.elapsed();
@@ -389,6 +420,29 @@ mod tests {
             &ServerName::try_from("example.org").unwrap(),
             SocketAddr::from(([192, 0, 2, 1], 443)),
         )
+    }
+
+    #[test]
+    fn optional_request_time() {
+        let mut result = sample_result();
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(json.get("request_time_ms").is_none());
+        assert!(
+            serde_json::from_value::<ConnectionResult>(json)
+                .unwrap()
+                .request_time
+                .is_none()
+        );
+        result.request_time = Some(Duration::from_micros(1250));
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["request_time_ms"], 1.25);
+        assert_eq!(
+            serde_json::from_value::<ConnectionResult>(json)
+                .unwrap()
+                .request_time,
+            result.request_time
+        );
+        assert!(result.to_string().contains("1.250ms"));
     }
 
     #[test]

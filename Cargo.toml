@@ -3,6 +3,10 @@ name = "tls-tools"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+authors = ["Thomas Habets <thomas@habets.se>"]
+repository = "https://github.com/ThomasHabets/tls-tools"
+description = "Some TLS investigation tools"
+keywords = ["security", "network", "tls"]
 
 [dependencies]
 anyhow = "1.0.105"

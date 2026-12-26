@@ -50,15 +50,19 @@ pub mod shake;
 /// Check if a ticket in one place can be used in another.
 pub mod cross_resume;
 
+/// TLS protocol version selected for a connection.
 #[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
 pub enum TlsVersion {
+    /// TLS 1.2.
     #[value(name = "1.2")]
     Tls12,
+    /// TLS 1.3.
     #[value(name = "1.3")]
     Tls13,
 }
 
 impl TlsVersion {
+    /// Return the display name, such as `TLS 1.3`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {

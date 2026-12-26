@@ -15,21 +15,31 @@ struct Attempt {
     outcome: Outcome,
 }
 
+/// Reason a check could not reach a definitive verdict.
 #[derive(Debug)]
 pub enum Inconclusive {
+    /// The control connection was accepted without a client certificate.
     NoCertNeeded,
+    /// Resumption was rejected, but the connection was accepted.
     Rejected,
+    /// The session resumed, but the connection was subsequently rejected.
     ResumedButRejected,
+    /// The TCP connection failed at the given address with the supplied error.
     ConnectionFailed(std::net::SocketAddr, std::io::Error),
 }
 
+/// Classification of a single check, separate from errors running it.
 pub enum Verdict {
+    /// The check found no evidence of unintended session acceptance.
     Ok,
+    /// The observations were insufficient to classify the result.
     Inconclusive(Inconclusive),
+    /// The target appeared to accept a resumed session without a client certificate.
     Vulnerable,
 }
 
 impl Verdict {
+    /// Return true only for [`Verdict::Ok`].
     #[must_use]
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok)
@@ -84,18 +94,28 @@ impl std::fmt::Display for Outcome {
     }
 }
 
+/// Configuration for one TLS session isolation check.
 pub struct Test {
+    /// TLS version used for all connections in this check.
     pub version: TlsVersion,
 
+    /// TCP address of the source server.
     pub connect1: std::net::SocketAddr,
+    /// TCP address of the target server.
     pub connect2: std::net::SocketAddr,
 
+    /// TLS server name for the source connection.
     pub sni1: ServerName<'static>,
+    /// TLS server name for target connections.
     pub sni2: ServerName<'static>,
 
+    /// Timeout for each TCP connect, read, or write operation.
     pub timeout: std::time::Duration,
+    /// Skip certificate chain and server name validation. This leaves the peer unauthenticated.
     pub insecure: bool,
+    /// Whether to send an HTTP request after the TLS handshake.
     pub send_request: bool,
+    /// PEM trust bundle to use instead of system roots. Ignored when `insecure` is set.
     pub ca_file: Option<std::path::PathBuf>,
 }
 
@@ -198,6 +218,10 @@ impl Test {
         Ok(Arc::new(config))
     }
 
+    /// Return the verdict and a diagnostic log for this check.
+    ///
+    /// # Errors
+    /// Returns an error if TLS configuration, socket setup, or report formatting fails.
     pub fn run(&self) -> crate::Result<(Verdict, String)> {
         use std::fmt::Write;
 

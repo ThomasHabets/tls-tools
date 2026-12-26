@@ -17,6 +17,7 @@
 //!     --target-sni admin.example.com
 //! ```
 use std::net::ToSocketAddrs;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -92,6 +93,7 @@ fn test_version(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<()> {
     let opt = Opt::parse();
     env_logger::Builder::new()
@@ -103,15 +105,12 @@ fn main() -> Result<()> {
         .tls
         .map_or_else(|| vec![TlsVersion::Tls13, TlsVersion::Tls12], |v| vec![v]);
 
-    let mut ok = 0;
-    let mut inconclusive = 0;
-    let mut vulnerable = 0;
-
     let c1: Vec<_> = opt.connect.to_socket_addrs()?.collect();
     let c2 = match opt.target_connect {
         None => c1.clone(),
         Some(ref s) => s.to_socket_addrs()?.collect(),
     };
+
     println!("Checking all resolved combinations…");
 
     let mut tests = Vec::new();
@@ -123,9 +122,46 @@ fn main() -> Result<()> {
         }
     }
 
-    let pb = indicatif::ProgressBar::new(tests.len() as u64);
-    for test in tests {
-        let (verdict, l) = test.run()?;
+    let pb = Arc::new(indicatif::ProgressBar::new(tests.len() as u64));
+
+    eprintln!("Running…");
+
+    #[cfg(feature = "async")]
+    let res: Vec<tls_tools::Result<_>> = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let tests: tokio::task::JoinSet<_> = tests
+                .into_iter()
+                .map(|test| {
+                    let pb = Arc::clone(&pb);
+                    async move {
+                        let r = test.run_async().await?;
+                        pb.inc(1);
+                        Ok((test, r))
+                    }
+                })
+                .collect();
+            tests.join_all().await
+        })
+    };
+
+    // TODO: use rayon at least.
+    #[cfg(not(feature = "async"))]
+    let res: Vec<tls_tools::Result<_>> = tests
+        .into_iter()
+        .map(|test| {
+            let r = test.run()?;
+            pb.inc(1);
+            Ok((test, r))
+        })
+        .collect();
+
+    let mut ok = 0;
+    let mut inconclusive = 0;
+    let mut vulnerable = 0;
+    for r in res {
+        let (test, (verdict, l)) = r?;
+
         if !verdict.is_ok() {
             log::debug!("{l}");
         }

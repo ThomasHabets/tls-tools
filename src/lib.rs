@@ -2,7 +2,7 @@
 
 #![allow(clippy::missing_errors_doc)]
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use log::info;
 use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
@@ -196,58 +196,20 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
     }
 }
 
-/// Session store that hands out its sessions for any server name.
-#[derive(Default)]
-pub struct AnyNameStore {
-    tls12: Mutex<Option<Tls12ClientSessionValue>>,
-    tls13: Mutex<Vec<Tls13ClientSessionValue>>,
-}
-
-impl AnyNameStore {
-    fn sessions(&self) -> usize {
-        usize::from(self.tls12.lock().unwrap().is_some()) + self.tls13.lock().unwrap().len()
-    }
-}
-
-impl std::fmt::Debug for AnyNameStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AnyNameStore({} sessions)", self.sessions())
-    }
-}
-
-impl ClientSessionStore for AnyNameStore {
-    fn set_kx_hint(&self, _: ServerName<'static>, _: rustls::NamedGroup) {}
-
-    fn kx_hint(&self, _: &ServerName<'_>) -> Option<rustls::NamedGroup> {
-        None
-    }
-
-    fn set_tls12_session(&self, _: ServerName<'static>, value: Tls12ClientSessionValue) {
-        *self.tls12.lock().unwrap() = Some(value);
-    }
-
-    fn tls12_session(&self, _: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
-        self.tls12.lock().unwrap().clone()
-    }
-
-    fn remove_tls12_session(&self, _: &ServerName<'static>) {}
-
-    fn insert_tls13_ticket(&self, _: ServerName<'static>, value: Tls13ClientSessionValue) {
-        self.tls13.lock().unwrap().push(value);
-    }
-
-    fn take_tls13_ticket(&self, _: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
-        self.tls13.lock().unwrap().pop()
-    }
-}
-
 /// An in-memory rustls client session cache that logs operations at info level.
 ///
 /// Logs include server names and key exchange hints. TLS 1.2 session values
 /// and TLS 1.3 ticket contents are omitted.
+///
+/// By default a session is only handed out for the server name it was
+/// stored under. See [`Self::with_any_name`] to opt out of that.
 #[derive(Debug)]
 pub struct TicketStore {
     inner: rustls::client::ClientSessionMemoryCache,
+    /// Key that all sessions are filed under, if server names are ignored.
+    shared_key: Option<ServerName<'static>>,
+    /// Number of sessions and tickets stored so far.
+    stored: AtomicUsize,
 }
 
 impl TicketStore {
@@ -256,13 +218,93 @@ impl TicketStore {
     pub fn new() -> Self {
         Self {
             inner: rustls::client::ClientSessionMemoryCache::new(100),
+            shared_key: None,
+            stored: AtomicUsize::new(0),
         }
+    }
+
+    /// Choose whether to hand out sessions even if the server name doesn't match.
+    ///
+    /// If enabled, a session obtained from one server name is offered to
+    /// every other server name too. No sane client does this, so it's only
+    /// useful for testing how servers react to it. Key exchange hints stay
+    /// per server name.
+    #[must_use]
+    pub fn with_any_name(mut self, any_name: bool) -> Self {
+        // The cache wants a name, so file everything under a made up one.
+        self.shared_key = any_name.then(|| {
+            ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED).into())
+        });
+        self
+    }
+
+    /// Number of TLS 1.2 sessions and TLS 1.3 tickets stored so far.
+    ///
+    /// This counts what servers handed over, not what the cache still holds.
+    #[must_use]
+    pub fn stored(&self) -> usize {
+        self.stored.load(Ordering::Relaxed)
+    }
+
+    /// The name to file the session for `server_name` under.
+    fn session_key<'a, 'b>(&'a self, server_name: &'a ServerName<'b>) -> &'a ServerName<'b> {
+        self.shared_key.as_ref().map_or(server_name, |key| key)
     }
 }
 
 impl Default for TicketStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl ClientSessionStore for TicketStore {
+    fn set_kx_hint(&self, server_name: ServerName<'static>, group: rustls::NamedGroup) {
+        info!("Set KX hint: {server_name:?}, {group:?}");
+        self.inner.set_kx_hint(server_name, group);
+    }
+    fn kx_hint(&self, server_name: &ServerName<'_>) -> Option<rustls::NamedGroup> {
+        let r = self.inner.kx_hint(server_name);
+        info!("KX hint: {server_name:?} => {r:?}");
+        r
+    }
+    fn set_tls12_session(&self, server_name: ServerName<'static>, value: Tls12ClientSessionValue) {
+        info!("Set TLS 1.2 session: {server_name:?}, […]");
+        self.stored.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .set_tls12_session(self.session_key(&server_name).clone(), value);
+    }
+    fn tls12_session(&self, server_name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        let r = self.inner.tls12_session(self.session_key(server_name));
+        let val = match r {
+            None => "None",
+            Some(_) => "[…]",
+        };
+        info!("TLS1.2 session: {server_name:?} => {val}");
+        r
+    }
+    fn remove_tls12_session(&self, server_name: &ServerName<'static>) {
+        info!("Remove TLS 1.2 session: {server_name:?}");
+        self.inner
+            .remove_tls12_session(self.session_key(server_name));
+    }
+    fn insert_tls13_ticket(
+        &self,
+        server_name: ServerName<'static>,
+        value: Tls13ClientSessionValue,
+    ) {
+        info!("Insert TLS 1.3 ticket: {server_name:?}, […]");
+        self.stored.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .insert_tls13_ticket(self.session_key(&server_name).clone(), value);
+    }
+    fn take_tls13_ticket(
+        &self,
+        server_name: &ServerName<'static>,
+    ) -> Option<Tls13ClientSessionValue> {
+        let r = self.inner.take_tls13_ticket(self.session_key(server_name));
+        info!("Take TLS 1.3 ticket: {server_name:?} => […]");
+        r
     }
 }
 
@@ -306,5 +348,38 @@ mod tests {
         let verifier = ServerVerifier::new().with_hostname_verification(false);
         verify(&verifier, "other.example").unwrap();
         assert!(verifier.verify_signatures);
+    }
+
+    #[test]
+    fn ticket_store_files_sessions_under_server_name_by_default() {
+        let store = TicketStore::new();
+        let a = ServerName::try_from("a.example").unwrap();
+        let b = ServerName::try_from("b.example").unwrap();
+        assert_eq!(store.session_key(&a), &a);
+        assert_eq!(store.session_key(&b), &b);
+        assert_eq!(store.stored(), 0);
+    }
+
+    #[test]
+    fn ticket_store_any_name_files_all_sessions_together() {
+        let store = TicketStore::new().with_any_name(true);
+        let a = ServerName::try_from("a.example").unwrap();
+        let b = ServerName::try_from("b.example").unwrap();
+        assert_eq!(store.session_key(&a), store.session_key(&b));
+
+        let store = store.with_any_name(false);
+        assert_ne!(store.session_key(&a), store.session_key(&b));
+    }
+
+    #[test]
+    fn ticket_store_kx_hints_stay_per_server_name() {
+        let a = ServerName::try_from("a.example").unwrap();
+        let b = ServerName::try_from("b.example").unwrap();
+        for any_name in [false, true] {
+            let store = TicketStore::new().with_any_name(any_name);
+            store.set_kx_hint(a.clone(), rustls::NamedGroup::X25519);
+            assert_eq!(store.kx_hint(&a), Some(rustls::NamedGroup::X25519));
+            assert_eq!(store.kx_hint(&b), None);
+        }
     }
 }

@@ -5,14 +5,12 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use log::{debug, info};
-use rustls::client::Tls12ClientSessionValue;
-use rustls::client::Tls13ClientSessionValue;
+use log::debug;
 use rustls::pki_types::ServerName;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, TicketStore};
+use crate::Error;
 
 /// Timings, negotiated TLS parameters, and optional response data for one
 /// connection measured by [`shake`] or [`shake_with_stream`].
@@ -360,51 +358,6 @@ pub fn shake_with_stream(
     res.total_time = start_total.elapsed();
     debug!("Request all done");
     Ok(res)
-}
-
-impl rustls::client::ClientSessionStore for TicketStore {
-    fn set_kx_hint(&self, server_name: ServerName<'static>, group: rustls::NamedGroup) {
-        info!("Set KX hint: {server_name:?}, {group:?}");
-        self.inner.set_kx_hint(server_name, group);
-    }
-    fn kx_hint(&self, server_name: &ServerName<'_>) -> Option<rustls::NamedGroup> {
-        let r = self.inner.kx_hint(server_name);
-        info!("KX hint: {server_name:?} => {r:?}");
-        r
-    }
-    fn set_tls12_session(&self, server_name: ServerName<'static>, value: Tls12ClientSessionValue) {
-        info!("Set TLS 1.2 session: {server_name:?}, […]");
-        self.inner.set_tls12_session(server_name, value);
-    }
-    fn tls12_session(&self, server_name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
-        let r = self.inner.tls12_session(server_name);
-        let val = match r {
-            None => "None",
-            Some(_) => "[…]",
-        };
-        info!("TLS1.2 session: {server_name:?} => {val}");
-        r
-    }
-    fn remove_tls12_session(&self, server_name: &ServerName<'static>) {
-        info!("Remove TLS 1.2 session: {server_name:?}");
-        self.inner.remove_tls12_session(server_name);
-    }
-    fn insert_tls13_ticket(
-        &self,
-        server_name: ServerName<'static>,
-        value: Tls13ClientSessionValue,
-    ) {
-        info!("Insert TLS 1.3 ticket: {server_name:?}, […]");
-        self.inner.insert_tls13_ticket(server_name, value);
-    }
-    fn take_tls13_ticket(
-        &self,
-        server_name: &ServerName<'static>,
-    ) -> Option<Tls13ClientSessionValue> {
-        let r = self.inner.take_tls13_ticket(server_name);
-        info!("Take TLS 1.3 ticket: {server_name:?} => […]");
-        r
-    }
 }
 
 #[cfg(test)]

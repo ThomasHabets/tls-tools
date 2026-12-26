@@ -32,3 +32,6 @@ path = "src/bin/shake.rs"
 [lib]
 name = "tls_tools"
 path = "src/lib.rs"
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }

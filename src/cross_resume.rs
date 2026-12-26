@@ -7,7 +7,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
 use crate::Error;
-use crate::{AnyNameStore, TlsVersion};
+use crate::{TicketStore, TlsVersion};
 
 struct Attempt {
     /// `None` if the handshake did not complete.
@@ -29,6 +29,7 @@ pub enum Inconclusive {
 }
 
 /// Classification of a single check, separate from errors running it.
+#[derive(Debug)]
 pub enum Verdict {
     /// The check found no evidence of unintended session acceptance.
     Ok,
@@ -226,7 +227,7 @@ impl Test {
         use std::fmt::Write;
 
         let mut log = String::new();
-        let store = Arc::new(AnyNameStore::default());
+        let store = Arc::new(TicketStore::new().with_any_name(true));
         let resuming = self.client_config(
             Resumption::store(store.clone()).tls12_resumption(Tls12Resumption::SessionIdOrTickets),
         )?;
@@ -243,7 +244,7 @@ impl Test {
             "  1. Acquire session from {source} without client cert:\n     {}",
             first.outcome
         )?;
-        let sessions = store.sessions();
+        let sessions = store.stored();
         writeln!(&mut log, "     sessions obtained: {sessions}")?;
         if first.kind.is_none() {
             return Ok((first.outcome.into_verdict(), log));
@@ -256,7 +257,9 @@ impl Test {
             "  2. Attempt nocert&nosession connect to {target}\n     {}",
             control.outcome
         )?;
-        if control.kind.is_none() {
+        // A rejected handshake is the expected result here. TLS 1.2 servers
+        // turn away clients without a certificate before it completes.
+        if matches!(control.outcome, Outcome::ConnectionFailed(..)) {
             return Ok((control.outcome.into_verdict(), log));
         }
         if control.outcome.accepted() {

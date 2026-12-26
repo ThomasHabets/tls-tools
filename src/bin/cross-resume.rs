@@ -19,6 +19,10 @@
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
+#[allow(unused_imports)]
+#[cfg(feature = "rayon")]
+use rayon::prelude::*;
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use log::info;
@@ -145,16 +149,21 @@ fn main() -> Result<()> {
         })
     };
 
-    // TODO: use rayon at least.
     #[cfg(not(feature = "async"))]
-    let res: Vec<tls_tools::Result<_>> = tests
-        .into_iter()
-        .map(|test| {
-            let r = test.run()?;
-            pb.inc(1);
-            Ok((test, r))
-        })
-        .collect();
+    let res: Vec<tls_tools::Result<_>> = {
+        #[cfg(not(feature = "rayon"))]
+        let tests = tests.into_iter();
+        #[cfg(feature = "rayon")]
+        let tests = tests.into_par_iter();
+
+        tests
+            .map(|test| {
+                let r = test.run()?;
+                pb.inc(1);
+                Ok((test, r))
+            })
+            .collect()
+    };
 
     let mut ok = 0;
     let mut inconclusive = 0;

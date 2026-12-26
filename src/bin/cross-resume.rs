@@ -165,11 +165,19 @@ fn main() -> Result<()> {
             .collect()
     };
 
+    let mut errors = 0;
     let mut ok = 0;
     let mut inconclusive = 0;
     let mut vulnerable = 0;
     for r in res {
-        let (test, (verdict, l)) = r?;
+        let (test, (verdict, l)) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("Error: {e}");
+                errors += 1;
+                continue;
+            }
+        };
 
         if !verdict.is_ok() {
             log::debug!("{l}");
@@ -218,13 +226,15 @@ fn main() -> Result<()> {
     pb.finish_with_message("Done");
 
     println!(
-        "Total: {}\nOK: {ok}\nInconclusive: {inconclusive}\nVulnerable: {vulnerable}",
-        ok + inconclusive + vulnerable
+        "Total: {}\nOK: {ok}\nInconclusive: {inconclusive}\nVulnerable: {vulnerable}\nErrors: {errors}",
+        errors + ok + inconclusive + vulnerable
     );
     let exit = if vulnerable > 0 {
         1
     } else if inconclusive > 0 {
         2
+    } else if errors > 0 {
+        3
     } else {
         0
     };

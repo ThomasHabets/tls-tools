@@ -2,11 +2,11 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
 use rustls::client::{Resumption, Tls12Resumption};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
+use crate::Error;
 use crate::{AnyNameStore, TlsVersion};
 
 struct Attempt {
@@ -106,7 +106,7 @@ impl Test {
         config: Arc<rustls::ClientConfig>,
         addr: std::net::SocketAddr,
         sni: &ServerName,
-    ) -> Result<Attempt> {
+    ) -> crate::Result<Attempt> {
         use std::io::ErrorKind;
 
         // Connect.
@@ -162,7 +162,7 @@ impl Test {
         Ok(Attempt { kind, outcome })
     }
 
-    fn client_config(&self, resumption: Resumption) -> Result<Arc<rustls::ClientConfig>> {
+    fn client_config(&self, resumption: Resumption) -> crate::Result<Arc<rustls::ClientConfig>> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[self.version.rustls()])?;
@@ -177,16 +177,18 @@ impl Test {
         } else {
             let mut roots = rustls::RootCertStore::empty();
             if let Some(path) = &self.ca_file {
-                for cert in CertificateDer::pem_file_iter(path)
-                    .with_context(|| format!("reading {}", path.display()))?
-                {
-                    roots.add(cert?)?;
+                let bundle_error = |source| Error::CaBundle {
+                    path: path.clone(),
+                    source,
+                };
+                for cert in CertificateDer::pem_file_iter(path).map_err(bundle_error)? {
+                    roots.add(cert.map_err(bundle_error)?)?;
                 }
             } else {
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
             }
             if roots.is_empty() {
-                bail!("no CA certificates to verify the server with");
+                return Err(Error::NoTrustRoots);
             }
             builder.with_root_certificates(roots)
         };
@@ -196,7 +198,7 @@ impl Test {
         Ok(Arc::new(config))
     }
 
-    pub fn run(&self) -> Result<(Verdict, String)> {
+    pub fn run(&self) -> crate::Result<(Verdict, String)> {
         use std::fmt::Write;
 
         let mut log = String::new();

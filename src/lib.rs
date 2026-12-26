@@ -8,6 +8,42 @@ use log::info;
 use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
 use rustls::pki_types::ServerName;
 
+/// A library result with [`Error`] as the failure type.
+pub type Result<T> = std::result::Result<T, crate::Error>;
+
+/// Errors returned by TLS measurements and configuration.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A socket or stream operation failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// rustls rejected a configuration, certificate, or connection.
+    #[error(transparent)]
+    Tls(#[from] rustls::Error),
+    /// A CA bundle could not be opened or decoded.
+    #[error("reading CA certificates from {}", path.display())]
+    CaBundle {
+        /// Path to the configured PEM bundle.
+        path: std::path::PathBuf,
+        /// Underlying file or PEM parsing error.
+        #[source]
+        source: rustls::pki_types::pem::Error,
+    },
+    /// No usable CA certificates were loaded.
+    #[error("no CA certificates to verify the server with")]
+    NoTrustRoots,
+    /// A negotiated ALPN identifier could not be represented as text.
+    #[error("ALPN protocol is not valid UTF-8")]
+    InvalidAlpn(#[from] std::string::FromUtf8Error),
+    /// The handshake did not provide the named result field.
+    #[error("missing {0} after TLS handshake")]
+    MissingHandshakeField(&'static str),
+    /// Formatting a diagnostic report failed.
+    #[error(transparent)]
+    Format(#[from] std::fmt::Error),
+}
+
 /// Measure TLS handshakes and collect negotiated parameters and response data.
 pub mod shake;
 
@@ -41,7 +77,7 @@ impl TlsVersion {
 }
 
 impl std::fmt::Display for TlsVersion {
-    fn fmt(&self, w: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
+    fn fmt(&self, w: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(w, "{}", self.name())
     }
 }
@@ -107,7 +143,7 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
         server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         if self.verify_hostname {
             info!("Verifying server name {server_name:?}");
             let cert = rustls::server::ParsedCertificate::try_from(end_entity)?;
@@ -120,7 +156,7 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
         message: &[u8],
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         if self.verify_signatures {
             rustls::crypto::verify_tls12_signature(
                 message,
@@ -137,7 +173,7 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
         message: &[u8],
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         if self.verify_signatures {
             rustls::crypto::verify_tls13_signature(
                 message,
@@ -232,7 +268,10 @@ mod tests {
     use rustls::client::danger::{ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, UnixTime, pem::PemObject};
 
-    fn verify(verifier: &ServerVerifier, name: &str) -> Result<ServerCertVerified, rustls::Error> {
+    fn verify(
+        verifier: &ServerVerifier,
+        name: &str,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
         let cert =
             CertificateDer::from_pem_slice(include_bytes!("../tests/data/server.pem")).unwrap();
         verifier.verify_server_cert(

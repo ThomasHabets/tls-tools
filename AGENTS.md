@@ -5,6 +5,7 @@
 * Never vendor dependencies
 * Never skip presubmits
 * Write tools like libraries, then binaries that use them
+* Binaries can use anyhow. Library cannot.
 
 ## Commit messages
 

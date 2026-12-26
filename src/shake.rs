@@ -5,7 +5,6 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Error, Result};
 use log::{debug, info};
 use rustls::client::Tls12ClientSessionValue;
 use rustls::client::Tls13ClientSessionValue;
@@ -13,7 +12,7 @@ use rustls::pki_types::ServerName;
 
 use serde::{Deserialize, Serialize};
 
-use crate::TicketStore;
+use crate::{Error, TicketStore};
 
 /// Timings, negotiated TLS parameters, and optional response data for one
 /// connection measured by [`shake`] or [`shake_with_stream`].
@@ -245,7 +244,7 @@ pub fn shake(
     request: Option<&[u8]>,
     dump_contents: bool,
     allow_early_data: bool,
-) -> Result<ConnectionResult> {
+) -> crate::Result<ConnectionResult> {
     let start = Instant::now();
     let sock = TcpStream::connect(addr)?;
     let connect_time = start.elapsed();
@@ -283,7 +282,7 @@ pub fn shake_with_stream(
     request: Option<&[u8]>,
     dump_contents: bool,
     allow_early_data: bool,
-) -> Result<ConnectionResult> {
+) -> crate::Result<ConnectionResult> {
     let start_total = Instant::now();
     let mut res = ConnectionResult::new(start_total, name, &host, sock.peer_addr()?);
 
@@ -311,21 +310,21 @@ pub fn shake_with_stream(
         stream
             .conn
             .handshake_kind()
-            .ok_or(Error::msg("no handshake kind?"))?
+            .ok_or(Error::MissingHandshakeField("handshake kind"))?
     );
     res.protocol_version = format!(
         "{:?}",
         stream
             .conn
             .protocol_version()
-            .ok_or(Error::msg("no protocol version?"))?
+            .ok_or(Error::MissingHandshakeField("protocol version"))?
     );
     res.cipher_suite = format!(
         "{:?}",
         stream
             .conn
             .negotiated_cipher_suite()
-            .ok_or(Error::msg("no cipher?"))?
+            .ok_or(Error::MissingHandshakeField("cipher suite"))?
     );
     res.alpn = stream
         .conn
@@ -420,6 +419,30 @@ mod tests {
             &ServerName::try_from("example.org").unwrap(),
             SocketAddr::from(([192, 0, 2, 1], 443)),
         )
+    }
+
+    #[test]
+    fn empty_address_list_returns_io_error() {
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let addresses: &[SocketAddr] = &[];
+        let result = shake(
+            "initial",
+            Arc::new(config),
+            ServerName::try_from("example.org").unwrap(),
+            addresses,
+            None,
+            false,
+            false,
+        );
+        assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
     }
 
     #[test]

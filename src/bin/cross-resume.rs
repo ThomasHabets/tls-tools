@@ -311,7 +311,9 @@ impl Test {
             builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(
-                    tls_tools::ServerVerifier::new().with_provider(provider),
+                    tls_tools::ServerVerifier::new()
+                        .with_provider(provider)
+                        .with_hostname_verification(false),
                 ))
         } else {
             let mut roots = rustls::RootCertStore::empty();

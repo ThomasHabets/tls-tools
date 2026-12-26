@@ -55,7 +55,7 @@ struct Opt {
     endpoint: Option<String>,
 
     #[clap(long, default_value = "false", help = "Don't verify server cert.")]
-    noverify: bool,
+    insecure: bool,
 
     #[clap(long, default_value = "1", help = "Number of resumptions to attempt.")]
     resumptions: usize,
@@ -97,10 +97,12 @@ fn main() -> Result<()> {
 
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto))
             .with_protocol_versions(&versions)?;
-        let mut config = if opt.noverify {
+        let mut config = if opt.insecure {
             config
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(tls_tools::ServerVerifier::new()))
+                .with_custom_certificate_verifier(Arc::new(
+                    tls_tools::ServerVerifier::new().with_hostname_verification(false),
+                ))
         } else {
             config.with_root_certificates(root_store)
         }

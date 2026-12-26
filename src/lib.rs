@@ -9,25 +9,51 @@ use rustls::pki_types::ServerName;
 /// Measure TLS handshakes and collect negotiated parameters and response data.
 pub mod shake;
 
-/// A diagnostic verifier that accepts every server certificate and handshake signature.
+/// A configurable Server Verifier, that can skip various parts of the checking
+/// process.
 ///
 /// # Warning
 ///
-/// This disables server authentication, including hostname and certificate
-/// chain checks. An attacker can impersonate the server. Use only in
-/// controlled tests with non-sensitive data.
+/// This disables different server authentication, including hostname and
+/// certificate chain checks. An attacker can impersonate the server. Use only
+/// in controlled tests with non-sensitive data.
 #[derive(Debug)]
-pub struct AcceptAllServers {}
+pub struct ServerVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    verify_signatures: bool,
+}
 
-impl AcceptAllServers {
-    /// Create a shared verifier that disables server authentication.
-    #[must_use]
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self {})
+impl Default for ServerVerifier {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-impl rustls::client::danger::ServerCertVerifier for AcceptAllServers {
+impl ServerVerifier {
+    /// Create a verifier that checks handshake signatures using AWS-LC.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            verify_signatures: true,
+        }
+    }
+
+    /// Use the supplied provider for handshake signature verification.
+    #[must_use]
+    pub fn with_provider(mut self, provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
+        self.provider = provider;
+        self
+    }
+
+    /// Set whether to verify handshake signatures. Enabled by default.
+    pub fn verify_signatures(&mut self, enabled: bool) -> &mut Self {
+        self.verify_signatures = enabled;
+        self
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
     fn verify_server_cert(
         &self,
         _end_entity: &rustls::pki_types::CertificateDer<'_>,
@@ -41,38 +67,42 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAllServers {
     }
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        if self.verify_signatures {
+            rustls::crypto::verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        } else {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
     }
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        if self.verify_signatures {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        } else {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        // TODO: Really, wa want a complete list, or delegate to a
-        // parent verifier.
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA1,
-            rustls::SignatureScheme::ECDSA_SHA1_Legacy,
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::ED448,
-        ]
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 

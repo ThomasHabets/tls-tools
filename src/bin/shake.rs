@@ -100,7 +100,7 @@ fn main() -> Result<()> {
         let mut config = if opt.noverify {
             config
                 .dangerous()
-                .with_custom_certificate_verifier(tls_tools::AcceptAllServers::new())
+                .with_custom_certificate_verifier(Arc::new(tls_tools::ServerVerifier::new()))
         } else {
             config.with_root_certificates(root_store)
         }

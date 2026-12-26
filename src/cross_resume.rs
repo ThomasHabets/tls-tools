@@ -64,6 +64,20 @@ impl Outcome {
     fn accepted(&self) -> bool {
         !matches!(self, Self::Rejected(_))
     }
+    /// Classify the result of reading the server's reply into `buf`.
+    fn from_read(read: std::io::Result<usize>, mut buf: Vec<u8>) -> Self {
+        use std::io::ErrorKind;
+
+        match read {
+            Ok(0) => Self::Empty,
+            Ok(n) => {
+                buf.truncate(n);
+                Self::Data(buf)
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Self::Idle,
+            Err(e) => Self::Rejected(e),
+        }
+    }
     fn into_verdict(self) -> Verdict {
         match self {
             Outcome::Data(_) | Outcome::Idle | Outcome::Empty | Outcome::Rejected(_) => Verdict::Ok,
@@ -128,8 +142,6 @@ impl Test {
         addr: std::net::SocketAddr,
         sni: &ServerName,
     ) -> crate::Result<Attempt> {
-        use std::io::ErrorKind;
-
         // Connect.
         let mut sock = match TcpStream::connect_timeout(&addr, self.timeout) {
             Ok(s) => s,
@@ -157,30 +169,93 @@ impl Test {
 
         // Reading also collects TLS 1.3 tickets, which follow the handshake.
         let mut tls = rustls::Stream::new(&mut conn, &mut sock);
-        let sent = if self.send_request {
-            tls.write_all(
-                format!(
-                    "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-                    sni.to_str()
-                )
-                .as_bytes(),
-            )
-        } else {
-            Ok(())
+        let sent = match self.request(sni) {
+            Some(request) => tls.write_all(&request),
+            None => Ok(()),
         };
         let mut buf = vec![0; 4096];
-        let outcome = match sent.and_then(|()| tls.read(&mut buf)) {
-            Ok(0) => Outcome::Empty,
-            Ok(n) => {
-                buf.truncate(n);
-                Outcome::Data(buf)
+        let read = sent.and_then(|()| tls.read(&mut buf));
+        Ok(Attempt {
+            kind,
+            outcome: Outcome::from_read(read, buf),
+        })
+    }
+
+    /// Async version of [`Self::handshake`].
+    #[cfg(feature = "async")]
+    async fn handshake_async(
+        &self,
+        config: Arc<rustls::ClientConfig>,
+        addr: std::net::SocketAddr,
+        sni: &ServerName<'static>,
+    ) -> Attempt {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Connect.
+        let sock = match self.deadline(tokio::net::TcpStream::connect(addr)).await {
+            Ok(s) => s,
+            Err(e) => {
+                return Attempt {
+                    kind: None,
+                    outcome: Outcome::ConnectionFailed(addr, e),
+                };
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                Outcome::Idle
-            }
-            Err(e) => Outcome::Rejected(e),
         };
-        Ok(Attempt { kind, outcome })
+
+        let connector = tokio_rustls::TlsConnector::from(config);
+        let mut tls = match self.deadline(connector.connect(sni.clone(), sock)).await {
+            Ok(tls) => tls,
+            Err(e) => {
+                return Attempt {
+                    kind: None,
+                    outcome: Outcome::Rejected(e),
+                };
+            }
+        };
+        let kind = tls.get_ref().1.handshake_kind();
+
+        // Reading also collects TLS 1.3 tickets, which follow the handshake.
+        let sent = match self.request(sni) {
+            Some(request) => {
+                self.deadline(async {
+                    tls.write_all(&request).await?;
+                    tls.flush().await
+                })
+                .await
+            }
+            None => Ok(()),
+        };
+        let mut buf = vec![0; 4096];
+        let read = match sent {
+            Ok(()) => self.deadline(tls.read(&mut buf)).await,
+            Err(e) => Err(e),
+        };
+        Attempt {
+            kind,
+            outcome: Outcome::from_read(read, buf),
+        }
+    }
+
+    /// Give up on `op` after the configured timeout.
+    #[cfg(feature = "async")]
+    async fn deadline<T>(
+        &self,
+        op: impl Future<Output = std::io::Result<T>>,
+    ) -> std::io::Result<T> {
+        tokio::time::timeout(self.timeout, op)
+            .await
+            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+    }
+
+    /// The request to send after the handshake, if any.
+    fn request(&self, sni: &ServerName) -> Option<Vec<u8>> {
+        self.send_request.then(|| {
+            format!(
+                "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                sni.to_str()
+            )
+            .into_bytes()
+        })
     }
 
     fn client_config(&self, resumption: Resumption) -> crate::Result<Arc<rustls::ClientConfig>> {
@@ -219,79 +294,161 @@ impl Test {
         Ok(Arc::new(config))
     }
 
+    /// Set up the parts of a check that don't involve talking to servers.
+    fn steps(&self) -> crate::Result<Steps> {
+        let store = Arc::new(TicketStore::new().with_any_name(true));
+        let resuming = self.client_config(
+            Resumption::store(store.clone()).tls12_resumption(Tls12Resumption::SessionIdOrTickets),
+        )?;
+        Ok(Steps {
+            log: format!("=== {} ===\n", self.version.name()),
+            store,
+            sessions: 0,
+            resuming,
+            fresh: self.client_config(Resumption::disabled())?,
+            source: format!("{:?} at {}", self.sni1, self.connect1),
+            target: format!("{:?} at {}", self.sni2, self.connect2),
+        })
+    }
+
     /// Return the verdict and a diagnostic log for this check.
     ///
     /// # Errors
     /// Returns an error if TLS configuration, socket setup, or report formatting fails.
     pub fn run(&self) -> crate::Result<(Verdict, String)> {
-        use std::fmt::Write;
-
-        let mut log = String::new();
-        let store = Arc::new(TicketStore::new().with_any_name(true));
-        let resuming = self.client_config(
-            Resumption::store(store.clone()).tls12_resumption(Tls12Resumption::SessionIdOrTickets),
-        )?;
-        let fresh = self.client_config(Resumption::disabled())?;
-
-        let source = format!("{:?} at {}", self.sni1, self.connect1);
-        let target = format!("{:?} at {}", self.sni2, self.connect2);
+        let mut steps = self.steps()?;
 
         // Connect to ticket SNI.
-        writeln!(&mut log, "=== {} ===", self.version.name())?;
-        let first = self.handshake(resuming.clone(), self.connect1, &self.sni1)?;
-        writeln!(
-            &mut log,
-            "  1. Acquire session from {source} without client cert:\n     {}",
-            first.outcome
-        )?;
-        let sessions = store.stored();
-        writeln!(&mut log, "     sessions obtained: {sessions}")?;
-        if first.kind.is_none() {
-            return Ok((first.outcome.into_verdict(), log));
+        let first = self.handshake(steps.resuming.clone(), self.connect1, &self.sni1)?;
+        if let Some(verdict) = steps.acquired(first)? {
+            return Ok((verdict, steps.log));
         }
 
         // Connect to target SNI, without session.
-        let control = self.handshake(fresh, self.connect2, &self.sni2)?;
+        let control = self.handshake(steps.fresh.clone(), self.connect2, &self.sni2)?;
+        if let Some(verdict) = steps.controlled(control)? {
+            return Ok((verdict, steps.log));
+        }
+
+        // Connect to target SNI, with the session from the ticket SNI.
+        let resumed = self.handshake(steps.resuming.clone(), self.connect2, &self.sni2)?;
+        Ok((steps.resumed(&resumed)?, steps.log))
+    }
+
+    /// Async version of [`Self::run`], for use with tokio.
+    ///
+    /// The timeout applies to each TCP connect, TLS handshake, request
+    /// write, and response read.
+    ///
+    /// # Errors
+    /// Returns an error if TLS configuration or report formatting fails.
+    #[cfg(feature = "async")]
+    pub async fn run_async(&self) -> crate::Result<(Verdict, String)> {
+        let mut steps = self.steps()?;
+
+        // Connect to ticket SNI.
+        let first = self
+            .handshake_async(steps.resuming.clone(), self.connect1, &self.sni1)
+            .await;
+        if let Some(verdict) = steps.acquired(first)? {
+            return Ok((verdict, steps.log));
+        }
+
+        // Connect to target SNI, without session.
+        let control = self
+            .handshake_async(steps.fresh.clone(), self.connect2, &self.sni2)
+            .await;
+        if let Some(verdict) = steps.controlled(control)? {
+            return Ok((verdict, steps.log));
+        }
+
+        // Connect to target SNI, with the session from the ticket SNI.
+        let resumed = self
+            .handshake_async(steps.resuming.clone(), self.connect2, &self.sni2)
+            .await;
+        Ok((steps.resumed(&resumed)?, steps.log))
+    }
+}
+
+/// Progress of one check: everything but the talking to servers.
+///
+/// Feed it the result of each connection in turn. It says when a verdict is
+/// reached, and keeps the diagnostic log.
+struct Steps {
+    log: String,
+    store: Arc<TicketStore>,
+    /// Sessions obtained from the ticket SNI.
+    sessions: usize,
+    /// Config that stores and offers sessions.
+    resuming: Arc<rustls::ClientConfig>,
+    /// Config that never resumes.
+    fresh: Arc<rustls::ClientConfig>,
+    source: String,
+    target: String,
+}
+
+impl Steps {
+    /// Take the result of connecting to the ticket SNI.
+    fn acquired(&mut self, first: Attempt) -> crate::Result<Option<Verdict>> {
+        use std::fmt::Write;
+
         writeln!(
-            &mut log,
-            "  2. Attempt nocert&nosession connect to {target}\n     {}",
-            control.outcome
+            &mut self.log,
+            "  1. Acquire session from {} without client cert:\n     {}",
+            self.source, first.outcome
+        )?;
+        self.sessions = self.store.stored();
+        writeln!(&mut self.log, "     sessions obtained: {}", self.sessions)?;
+        Ok(first.kind.is_none().then(|| first.outcome.into_verdict()))
+    }
+
+    /// Take the result of connecting to the target SNI without a session.
+    fn controlled(&mut self, control: Attempt) -> crate::Result<Option<Verdict>> {
+        use std::fmt::Write;
+
+        writeln!(
+            &mut self.log,
+            "  2. Attempt nocert&nosession connect to {}\n     {}",
+            self.target, control.outcome
         )?;
         // A rejected handshake is the expected result here. TLS 1.2 servers
         // turn away clients without a certificate before it completes.
-        if matches!(control.outcome, Outcome::ConnectionFailed(..)) {
-            return Ok((control.outcome.into_verdict(), log));
-        }
-        if control.outcome.accepted() {
-            return Ok((Verdict::Inconclusive(Inconclusive::NoCertNeeded), log));
-        }
+        Ok(
+            if matches!(control.outcome, Outcome::ConnectionFailed(..)) {
+                Some(control.outcome.into_verdict())
+            } else if control.outcome.accepted() {
+                Some(Verdict::Inconclusive(Inconclusive::NoCertNeeded))
+            } else if self.sessions == 0 {
+                Some(Verdict::Ok)
+            } else {
+                None
+            },
+        )
+    }
 
-        if sessions == 0 {
-            return Ok((Verdict::Ok, log));
-        }
-        let resumed = self.handshake(resuming, self.connect2, &self.sni2)?;
+    /// Take the result of connecting to the target SNI with a session.
+    fn resumed(&mut self, resumed: &Attempt) -> crate::Result<Verdict> {
+        use std::fmt::Write;
+
         let was_resumed = resumed.kind == Some(rustls::HandshakeKind::Resumed);
         writeln!(
-            &mut log,
-            "  3. Attempting to use session from {source} with {target}:\n     {}",
-            resumed.outcome
+            &mut self.log,
+            "  3. Attempting to use session from {} with {}:\n     {}",
+            self.source, self.target, resumed.outcome
         )?;
         writeln!(
-            &mut log,
+            &mut self.log,
             "     handshake: {}",
             match resumed.kind {
                 Some(kind) => format!("{kind:?}"),
                 None => "not completed".into(),
             }
         )?;
-        Ok((
-            match (was_resumed, resumed.outcome.accepted()) {
-                (true, true) => Verdict::Vulnerable,
-                (true, false) => Verdict::Inconclusive(Inconclusive::ResumedButRejected),
-                (false, true) => Verdict::Inconclusive(Inconclusive::Rejected),
-                (false, false) => Verdict::Ok,
-            },
-            log,
-        ))
+        Ok(match (was_resumed, resumed.outcome.accepted()) {
+            (true, true) => Verdict::Vulnerable,
+            (true, false) => Verdict::Inconclusive(Inconclusive::ResumedButRejected),
+            (false, true) => Verdict::Inconclusive(Inconclusive::Rejected),
+            (false, false) => Verdict::Ok,
+        })
     }
 }

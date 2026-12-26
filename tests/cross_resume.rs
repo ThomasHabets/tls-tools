@@ -176,8 +176,8 @@ impl Server {
     }
 }
 
-/// Check if a session from `OPEN` gets a client into `PROTECTED`.
-fn check(addr: SocketAddr, version: TlsVersion) -> (Verdict, String) {
+/// The check of whether a session from `OPEN` gets a client into `PROTECTED`.
+fn test(addr: SocketAddr, version: TlsVersion) -> Test {
     Test {
         version,
         connect1: addr,
@@ -190,15 +190,13 @@ fn check(addr: SocketAddr, version: TlsVersion) -> (Verdict, String) {
         send_request: true,
         ca_file: None,
     }
-    .run()
-    .unwrap()
 }
 
 #[test]
 fn detects_server_resuming_sessions_from_other_sni() {
     let addr = Server::spawn(true);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
-        let (verdict, log) = check(addr, version);
+        let (verdict, log) = test(addr, version).run().unwrap();
         assert!(
             matches!(verdict, Verdict::Vulnerable),
             "{version}: {verdict:?}\n{log}"
@@ -210,7 +208,37 @@ fn detects_server_resuming_sessions_from_other_sni() {
 fn passes_server_refusing_sessions_from_other_sni() {
     let addr = Server::spawn(false);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
-        let (verdict, log) = check(addr, version);
+        let (verdict, log) = test(addr, version).run().unwrap();
+        assert!(
+            matches!(verdict, Verdict::Ok),
+            "{version}: {verdict:?}\n{log}"
+        );
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_detects_server_resuming_sessions_from_other_sni() {
+    let addr = Server::spawn(true);
+    for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        // Spawning also checks that the future is Send.
+        let (verdict, log) = tokio::spawn(async move { test(addr, version).run_async().await })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(verdict, Verdict::Vulnerable),
+            "{version}: {verdict:?}\n{log}"
+        );
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_passes_server_refusing_sessions_from_other_sni() {
+    let addr = Server::spawn(false);
+    for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        let (verdict, log) = test(addr, version).run_async().await.unwrap();
         assert!(
             matches!(verdict, Verdict::Ok),
             "{version}: {verdict:?}\n{log}"

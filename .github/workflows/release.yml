@@ -76,7 +76,9 @@ jobs:
         id: release
         env:
           MANUAL_VERSION: ${{ inputs.version }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
+          : "${CARGO_REGISTRY_TOKEN:?Missing Actions secret CARGO_REGISTRY_TOKEN}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           CLEANUP=true tickbox --dir tickbox/bump_version --disable-tui --max-concurrency=1

@@ -2,12 +2,49 @@
 
 #![allow(clippy::missing_errors_doc)]
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use log::info;
+use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
 use rustls::pki_types::ServerName;
 
 /// Measure TLS handshakes and collect negotiated parameters and response data.
 pub mod shake;
+
+/// Check if a ticket in one place can be used in another.
+pub mod cross_resume;
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum TlsVersion {
+    #[value(name = "1.2")]
+    Tls12,
+    #[value(name = "1.3")]
+    Tls13,
+}
+
+impl TlsVersion {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tls12 => "TLS 1.2",
+            Self::Tls13 => "TLS 1.3",
+        }
+    }
+
+    #[must_use]
+    fn rustls(self) -> &'static rustls::SupportedProtocolVersion {
+        match self {
+            Self::Tls12 => &rustls::version::TLS12,
+            Self::Tls13 => &rustls::version::TLS13,
+        }
+    }
+}
+
+impl std::fmt::Display for TlsVersion {
+    fn fmt(&self, w: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
+        write!(w, "{}", self.name())
+    }
+}
 
 /// Diagnostic verifier that checks server names and handshake signatures by default.
 ///
@@ -116,6 +153,51 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// Session store that hands out its sessions for any server name.
+#[derive(Default)]
+pub struct AnyNameStore {
+    tls12: Mutex<Option<Tls12ClientSessionValue>>,
+    tls13: Mutex<Vec<Tls13ClientSessionValue>>,
+}
+
+impl AnyNameStore {
+    fn sessions(&self) -> usize {
+        usize::from(self.tls12.lock().unwrap().is_some()) + self.tls13.lock().unwrap().len()
+    }
+}
+
+impl std::fmt::Debug for AnyNameStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AnyNameStore({} sessions)", self.sessions())
+    }
+}
+
+impl ClientSessionStore for AnyNameStore {
+    fn set_kx_hint(&self, _: ServerName<'static>, _: rustls::NamedGroup) {}
+
+    fn kx_hint(&self, _: &ServerName<'_>) -> Option<rustls::NamedGroup> {
+        None
+    }
+
+    fn set_tls12_session(&self, _: ServerName<'static>, value: Tls12ClientSessionValue) {
+        *self.tls12.lock().unwrap() = Some(value);
+    }
+
+    fn tls12_session(&self, _: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        self.tls12.lock().unwrap().clone()
+    }
+
+    fn remove_tls12_session(&self, _: &ServerName<'static>) {}
+
+    fn insert_tls13_ticket(&self, _: ServerName<'static>, value: Tls13ClientSessionValue) {
+        self.tls13.lock().unwrap().push(value);
+    }
+
+    fn take_tls13_ticket(&self, _: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
+        self.tls13.lock().unwrap().pop()
     }
 }
 

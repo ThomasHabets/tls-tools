@@ -139,9 +139,9 @@ fn main() -> Result<()> {
                 .map(|test| {
                     let pb = Arc::clone(&pb);
                     async move {
-                        let r = test.run_async().await?;
+                        let r = test.run_async().await;
                         pb.inc(1);
-                        Ok((test, r))
+                        Ok((test, r?))
                     }
                 })
                 .collect();
@@ -158,9 +158,9 @@ fn main() -> Result<()> {
 
         tests
             .map(|test| {
-                let r = test.run()?;
+                let r = test.run();
                 pb.inc(1);
-                Ok((test, r))
+                Ok((test, r?))
             })
             .collect()
     };

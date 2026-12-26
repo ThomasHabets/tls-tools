@@ -76,8 +76,8 @@ fn test_version(
     connect1: std::net::SocketAddr,
     connect2: std::net::SocketAddr,
     version: TlsVersion,
-) -> Result<Verdict> {
-    let (v, l) = Test {
+) -> Result<Test> {
+    Ok(Test {
         connect1,
         connect2,
         sni1: ServerName::try_from(opt.ticket_sni.clone())
@@ -89,12 +89,7 @@ fn test_version(
         insecure: opt.insecure,
         ca_file: opt.ca_file.clone(),
         send_request: !opt.no_request,
-    }
-    .run()?;
-    if !v.is_ok() {
-        log::debug!("{l}");
-    }
-    Ok(v)
+    })
 }
 
 fn main() -> Result<()> {
@@ -118,56 +113,62 @@ fn main() -> Result<()> {
         Some(ref s) => s.to_socket_addrs()?.collect(),
     };
     println!("Checking all resolved combinations…");
-    let pb = indicatif::ProgressBar::new(
-        c1.len()
-            .checked_mul(c2.len())
-            .and_then(|v| v.checked_mul(versions.len()))
-            .expect("cartesian overflow") as u64,
-    );
 
+    let mut tests = Vec::new();
     for version in versions {
         for connect1 in &c1 {
             for connect2 in &c2 {
-                let verdict = test_version(&opt, *connect1, *connect2, version)?;
-                match verdict {
-                    Verdict::Ok => {
-                        ok += 1;
-                        info!(
-                            "{version} {connect1} {connect2} => OK: the session was not resumed, and the connection was rejected"
-                        );
-                    }
-                    Verdict::Inconclusive(Inconclusive::ResumedButRejected) => {
-                        inconclusive += 1;
-                        info!(
-                            "{version} {connect1} {connect2}  => INCONCLUSIVE: session resumed on the target, but the connection was then rejected"
-                        );
-                    }
-                    Verdict::Inconclusive(Inconclusive::Rejected) => {
-                        inconclusive += 1;
-                        info!(
-                            "{version} {connect1} {connect2}  => INCONCLUSIVE: not resumed, yet accepted without a client certificate, unlike step 2"
-                        );
-                    }
-                    Verdict::Inconclusive(Inconclusive::ConnectionFailed(addr, ref error)) => {
-                        inconclusive += 1;
-                        info!(
-                            "{version} {connect1} {connect2}  => INCONCLUSIVE: ConnectionFailed({addr:?}, {error:?})"
-                        );
-                    }
-                    Verdict::Inconclusive(ref other) => {
-                        inconclusive += 1;
-                        info!("{version} {connect1} {connect2}  => INCONCLUSIVE: {other:?}");
-                    }
-                    Verdict::Vulnerable => {
-                        vulnerable += 1;
-                        info!(
-                            "{version} {connect1} {connect2}  => VULNERABLE: session resumed on the target, mTLS bypassed"
-                        );
-                    }
-                }
-                pb.inc(1);
+                tests.push(test_version(&opt, *connect1, *connect2, version)?);
             }
         }
+    }
+
+    let pb = indicatif::ProgressBar::new(tests.len() as u64);
+    for test in tests {
+        let (verdict, l) = test.run()?;
+        if !verdict.is_ok() {
+            log::debug!("{l}");
+        }
+        let version = test.version;
+        let connect1 = test.connect1;
+        let connect2 = test.connect2;
+        match verdict {
+            Verdict::Ok => {
+                ok += 1;
+                info!(
+                    "{version} {connect1} {connect2} => OK: the session was not resumed, and the connection was rejected"
+                );
+            }
+            Verdict::Inconclusive(Inconclusive::ResumedButRejected) => {
+                inconclusive += 1;
+                info!(
+                    "{version} {connect1} {connect2}  => INCONCLUSIVE: session resumed on the target, but the connection was then rejected"
+                );
+            }
+            Verdict::Inconclusive(Inconclusive::Rejected) => {
+                inconclusive += 1;
+                info!(
+                    "{version} {connect1} {connect2}  => INCONCLUSIVE: not resumed, yet accepted without a client certificate, unlike step 2"
+                );
+            }
+            Verdict::Inconclusive(Inconclusive::ConnectionFailed(addr, ref error)) => {
+                inconclusive += 1;
+                info!(
+                    "{version} {connect1} {connect2}  => INCONCLUSIVE: ConnectionFailed({addr:?}, {error:?})"
+                );
+            }
+            Verdict::Inconclusive(ref other) => {
+                inconclusive += 1;
+                info!("{version} {connect1} {connect2}  => INCONCLUSIVE: {other:?}");
+            }
+            Verdict::Vulnerable => {
+                vulnerable += 1;
+                info!(
+                    "{version} {connect1} {connect2}  => VULNERABLE: session resumed on the target, mTLS bypassed"
+                );
+            }
+        }
+        pb.inc(1);
     }
     pb.finish_with_message("Done");
 

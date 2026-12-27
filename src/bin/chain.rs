@@ -1,5 +1,6 @@
 use clap::Parser;
 use rustls::pki_types::ServerName;
+use std::fmt::Write as _;
 use std::process::ExitCode;
 use tls_tools::chain;
 
@@ -49,7 +50,7 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
         if opt.json {
             println!("{}", serde_json::to_string_pretty(&chain)?);
         } else {
-            print_chain(&opt.target, &chain);
+            print!("{}", format_chain(&opt.target, &chain, true)?);
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -70,10 +71,13 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
             .collect();
         println!("{}", serde_json::to_string_pretty(&reports)?);
     } else {
-        for (addr, result) in &results {
-            println!("Endpoint: {addr}");
+        let reports = results
+            .iter()
+            .map(|(addr, result)| (format!("Endpoint: {addr}"), result));
+        for (labels, result) in group_reports(&opt.target, reports)? {
+            println!("{}", labels.join("\n"));
             match result {
-                Ok(chain) => print_chain(&opt.target, chain),
+                Ok(chain) => print!("{}", format_chain(&opt.target, chain, true)?),
                 Err(err) => println!("  Error: {err}"),
             }
             println!();
@@ -86,36 +90,116 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
     })
 }
 
-fn print_chain(target: &str, chain: &[chain::Certificate]) {
-    println!("Server chain for {target} (trust and hostname unchecked)");
+type Report = tls_tools::Result<Vec<chain::Certificate>>;
+type Group<'a> = (Vec<String>, &'a Report);
+
+fn group_reports<'a>(
+    target: &str,
+    reports: impl IntoIterator<Item = (String, &'a Report)>,
+) -> Result<Vec<Group<'a>>, std::fmt::Error> {
+    let mut indices = std::collections::HashMap::new();
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for (label, report) in reports {
+        // Handshakes can finish seconds apart. Keep absolute dates and
+        // warnings in the key and display the first observation's countdown.
+        let key = match report {
+            Ok(chain) => format_chain(target, chain, false)?,
+            Err(err) => format!("  Error: {err}"),
+        };
+        let index = *indices.entry(key).or_insert_with(|| {
+            groups.push((Vec::new(), report));
+            groups.len() - 1
+        });
+        groups[index].0.push(label);
+    }
+    Ok(groups)
+}
+
+fn format_chain(
+    target: &str,
+    chain: &[chain::Certificate],
+    countdown: bool,
+) -> Result<String, std::fmt::Error> {
+    let mut out = String::new();
+    writeln!(
+        out,
+        "Server chain for {target} (trust and hostname unchecked)"
+    )?;
     for (i, c) in chain.iter().enumerate() {
-        println!(
+        writeln!(
+            out,
             "\nCertificate #{}{}",
             i + 1,
             if i == 0 { " (leaf)" } else { "" }
-        );
-        println!("  Subject:     {}", c.subject.escape_debug());
-        println!("  Issuer:      {}", c.issuer.escape_debug());
-        println!("  Serial:      {}", c.serial);
-        println!("  Public key:  {}", c.public_key);
-        println!("  Signature:   {}", c.signature);
-        println!("  Valid from:  {}", c.not_before);
-        println!("  Valid until: {}", c.not_after);
-        let seconds = c.seconds_remaining.unsigned_abs();
-        let suffix = if c.seconds_remaining < 0 {
-            "ago"
-        } else {
-            "left"
-        };
-        println!(
-            "  Expiry:      {}d {}h {}m {}s {suffix}",
-            seconds / 86400,
-            seconds / 3600 % 24,
-            seconds / 60 % 60,
-            seconds % 60
-        );
-        if let Some(warning) = c.warning {
-            println!("  WARNING: {warning}");
+        )?;
+        writeln!(out, "  Subject:     {}", c.subject.escape_debug())?;
+        writeln!(out, "  Issuer:      {}", c.issuer.escape_debug())?;
+        writeln!(out, "  Serial:      {}", c.serial)?;
+        writeln!(out, "  Public key:  {}", c.public_key)?;
+        writeln!(out, "  Signature:   {}", c.signature)?;
+        writeln!(out, "  Valid from:  {}", c.not_before)?;
+        writeln!(out, "  Valid until: {}", c.not_after)?;
+        if countdown {
+            let seconds = c.seconds_remaining.unsigned_abs();
+            let suffix = if c.seconds_remaining < 0 {
+                "ago"
+            } else {
+                "left"
+            };
+            writeln!(
+                out,
+                "  Expiry:      {}d {}h {}m {}s {suffix}",
+                seconds / 86400,
+                seconds / 3600 % 24,
+                seconds / 60 % 60,
+                seconds % 60
+            )?;
         }
+        if let Some(warning) = c.warning {
+            writeln!(out, "  WARNING: {warning}")?;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn certificates(seconds: i64, warning: Option<&'static str>) -> Vec<chain::Certificate> {
+        vec![chain::Certificate {
+            subject: "CN=test".into(),
+            issuer: "CN=issuer".into(),
+            serial: "01".into(),
+            public_key: "RSA".into(),
+            signature: "SHA256".into(),
+            not_before: "start".into(),
+            not_after: "end".into(),
+            seconds_remaining: seconds,
+            warning,
+        }]
+    }
+
+    #[test]
+    fn groups_in_first_seen_order_ignoring_only_countdowns() {
+        let first = Ok(certificates(10, None));
+        let later = Ok(certificates(9, None));
+        let warning = Ok(certificates(8, Some("expires soon")));
+        let error = Err(tls_tools::Error::NoTrustRoots);
+        let groups = group_reports(
+            "test",
+            [
+                ("a".into(), &first),
+                ("b".into(), &error),
+                ("c".into(), &later),
+                ("d".into(), &warning),
+                ("e".into(), &error),
+            ],
+        )
+        .unwrap();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].0, ["a", "c"]);
+        assert_eq!(groups[1].0, ["b", "e"]);
+        assert_eq!(groups[2].0, ["d"]);
     }
 }

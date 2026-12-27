@@ -23,7 +23,8 @@ tls-chain example.com --endpoint 192.0.2.1:443 --json
 ```
 
 With `--all`, inspect each distinct address of the target or overridden
-endpoint. JSON output contains one object per address with `endpoint` and
+endpoint. Text output lists matching endpoints together and shows the first
+observation’s countdown. Different warnings stay separate. JSON output contains one object per address with `endpoint` and
 either `chain` or `error`. The command reports all results before exiting
 with a nonzero status if any address failed.
 

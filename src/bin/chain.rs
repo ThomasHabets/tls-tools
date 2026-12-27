@@ -16,6 +16,9 @@ struct Opt {
     /// Warn when a certificate has less than this many days left.
     #[arg(long, default_value_t = 30)]
     warn_days: u32,
+    /// Advertise only these public key algorithms (comma-separated).
+    #[arg(long, value_enum, value_delimiter = ',', ignore_case = true)]
+    pubkey_algorithms: Vec<tls_tools::chain::PublicKeyAlgorithm>,
     /// Output the chain as JSON.
     #[arg(long)]
     json: bool,
@@ -26,8 +29,18 @@ fn main() -> anyhow::Result<()> {
     let name = ServerName::try_from(opt.target.clone())?;
     let threshold = std::time::Duration::from_secs(u64::from(opt.warn_days) * 86400);
     let chain = match opt.endpoint {
-        Some(endpoint) => tls_tools::chain::inspect(name, endpoint, threshold)?,
-        None => tls_tools::chain::inspect(name, (opt.target.as_str(), opt.port), threshold)?,
+        Some(endpoint) => tls_tools::chain::inspect_with_algorithms(
+            name,
+            endpoint,
+            threshold,
+            &opt.pubkey_algorithms,
+        )?,
+        None => tls_tools::chain::inspect_with_algorithms(
+            name,
+            (opt.target.as_str(), opt.port),
+            threshold,
+            &opt.pubkey_algorithms,
+        )?,
     };
     if opt.json {
         println!("{}", serde_json::to_string_pretty(&chain)?);

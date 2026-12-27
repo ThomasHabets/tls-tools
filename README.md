@@ -12,9 +12,17 @@ algorithms, validity dates and time remaining.
 
 ```sh
 tls-chain example.com
+tls-chain example.com --pubkey-algorithms rsa,ed25519
 tls-chain example.com -p 8443 --warn-days 7
 tls-chain example.com --endpoint 192.0.2.1:443 --json
 ```
+
+Use `--pubkey-algorithms` to limit which signature schemes the client
+advertises during the handshake. Choose one or more of `rsa`, `ecdsa`,
+`ed25519` and `ml-dsa`. For example, try `rsa` and `ecdsa` separately
+to see whether the server selects different certificates. A server with
+no compatible signing key may reject the handshake. By default the client
+advertises all supported schemes.
 
 Each certificate gets a warning if it has expired, is not yet valid, or has
 less than 30 days left by default. Use `--warn-days 0` to disable advance

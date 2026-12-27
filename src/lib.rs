@@ -107,6 +107,7 @@ impl std::fmt::Display for TlsVersion {
 #[derive(Debug)]
 pub struct ServerVerifier {
     provider: Arc<rustls::crypto::CryptoProvider>,
+    advertised_schemes: Option<Vec<rustls::SignatureScheme>>,
     verify_hostname: bool,
     verify_signatures: bool,
 }
@@ -123,6 +124,7 @@ impl ServerVerifier {
     pub fn new() -> Self {
         Self {
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            advertised_schemes: None,
             verify_hostname: true,
             verify_signatures: true,
         }
@@ -201,6 +203,9 @@ impl rustls::client::danger::ServerCertVerifier for ServerVerifier {
         }
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        if let Some(schemes) = &self.advertised_schemes {
+            return schemes.clone();
+        }
         self.provider
             .signature_verification_algorithms
             .supported_schemes()

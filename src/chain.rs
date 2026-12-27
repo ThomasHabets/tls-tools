@@ -91,15 +91,68 @@ pub fn inspect(
     endpoint: impl ToSocketAddrs,
     threshold: Duration,
 ) -> Result<Vec<Certificate>> {
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(
-        ServerVerifier::new().with_hostname_verification(false),
-    ))
-    .with_no_client_auth();
+    inspect_with_algorithms(name, endpoint, threshold, &[])
+}
+
+/// Public key families advertised in the TLS signature algorithms extension.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum PublicKeyAlgorithm {
+    /// RSA-PSS and RSA PKCS#1.
+    Rsa,
+    /// ECDSA on supported NIST curves.
+    Ecdsa,
+    /// Ed25519.
+    Ed25519,
+    /// ML-DSA at all supported security levels.
+    #[value(name = "ml-dsa")]
+    MlDsa,
+}
+
+impl PublicKeyAlgorithm {
+    fn supports(self, scheme: rustls::SignatureScheme) -> bool {
+        use rustls::SignatureScheme as S;
+        match self {
+            Self::Rsa => matches!(
+                scheme,
+                S::RSA_PSS_SHA256
+                    | S::RSA_PSS_SHA384
+                    | S::RSA_PSS_SHA512
+                    | S::RSA_PKCS1_SHA256
+                    | S::RSA_PKCS1_SHA384
+                    | S::RSA_PKCS1_SHA512
+            ),
+            Self::Ecdsa => matches!(
+                scheme,
+                S::ECDSA_NISTP256_SHA256 | S::ECDSA_NISTP384_SHA384 | S::ECDSA_NISTP521_SHA512
+            ),
+            Self::Ed25519 => scheme == S::ED25519,
+            Self::MlDsa => matches!(scheme, S::ML_DSA_44 | S::ML_DSA_65 | S::ML_DSA_87),
+        }
+    }
+}
+
+/// Like [`inspect`], advertising only the selected signature families.
+/// An empty slice preserves the provider defaults.
+pub fn inspect_with_algorithms(
+    name: ServerName<'static>,
+    endpoint: impl ToSocketAddrs,
+    threshold: Duration,
+    algorithms: &[PublicKeyAlgorithm],
+) -> Result<Vec<Certificate>> {
+    let mut verifier = ServerVerifier::new().with_hostname_verification(false);
+    if !algorithms.is_empty() {
+        let mut schemes = verifier
+            .provider
+            .signature_verification_algorithms
+            .supported_schemes();
+        schemes.retain(|scheme| algorithms.iter().any(|a| a.supports(*scheme)));
+        verifier.advertised_schemes = Some(schemes);
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&verifier.provider))
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name)?;
     let mut stream = TcpStream::connect(endpoint)?;
     conn.complete_io(&mut stream)?;
@@ -152,13 +205,31 @@ mod tests {
         let endpoint = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut conn = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut acceptor = rustls::server::Acceptor::default();
+            let accepted = loop {
+                assert_ne!(acceptor.read_tls(&mut socket).unwrap(), 0);
+                if let Some(accepted) = acceptor.accept().unwrap() {
+                    break accepted;
+                }
+            };
+            let hello = accepted.client_hello();
+            let schemes = hello.signature_schemes();
+            assert_eq!(schemes.len(), 4);
+            assert!(schemes.contains(&rustls::SignatureScheme::ED25519));
+            assert!(
+                schemes
+                    .iter()
+                    .all(|s| PublicKeyAlgorithm::Ecdsa.supports(*s)
+                        || *s == rustls::SignatureScheme::ED25519)
+            );
+            let mut conn = accepted.into_connection(Arc::new(config)).unwrap();
             conn.complete_io(&mut socket).unwrap();
         });
-        let chain = inspect(
+        let chain = inspect_with_algorithms(
             ServerName::try_from("localhost").unwrap(),
             endpoint,
             Duration::ZERO,
+            &[PublicKeyAlgorithm::Ecdsa, PublicKeyAlgorithm::Ed25519],
         )
         .unwrap();
         server.join().unwrap();

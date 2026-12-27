@@ -39,6 +39,8 @@ Server chain for blog.habets.se (trust and hostname unchecked)
 
 Certificate #1 (leaf)
   Subject:     CN=habets.se
+  SAN:         DNS:habets.se
+  SAN:         DNS:*.habets.se
   Issuer:      C=US, O=Google Trust Services, CN=WE1
   Serial:      46:1b:8a:c2:b2:b9:fd:41:0e:ed:f9:82:a9:cc:7a:a4
   Public key:  id-ecPublicKey (prime256v1)

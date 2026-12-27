@@ -12,10 +12,16 @@ algorithms, validity dates and time remaining.
 
 ```sh
 tls-chain example.com
+tls-chain example.com --all --json
 tls-chain example.com --pubkey-algorithms rsa,ed25519
 tls-chain example.com -p 8443 --warn-days 7
 tls-chain example.com --endpoint 192.0.2.1:443 --json
 ```
+
+With `--all`, inspect each distinct address of the target or overridden
+endpoint. JSON output contains one object per address with `endpoint` and
+either `chain` or `error`. The command reports all results before exiting
+with a nonzero status if any address failed.
 
 Use `--pubkey-algorithms` to limit which signature schemes the client
 advertises during the handshake. Choose one or more of `rsa`, `ecdsa`,

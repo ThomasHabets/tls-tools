@@ -1,4 +1,4 @@
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,6 +94,43 @@ pub fn inspect(
     inspect_with_algorithms(name, endpoint, threshold, &[])
 }
 
+/// The outcome of inspecting a single resolved address.
+pub type Inspection = (SocketAddr, Result<Vec<Certificate>>);
+
+/// Call [`inspect`] once per distinct address in resolver order, preserving
+/// the TLS server name. Pass `("example.com", 443)` as the endpoint to
+/// inspect all addresses for example.com on port 443.
+///
+/// Resolution errors fail the call. Individual connection and handshake
+/// errors stay with their address so later addresses are still inspected.
+pub fn inspect_all(
+    name: ServerName<'static>,
+    endpoint: impl ToSocketAddrs,
+    threshold: Duration,
+) -> Result<Vec<Inspection>> {
+    inspect_all_with_algorithms(name, endpoint, threshold, &[])
+}
+
+/// Like [`inspect_all`] with the signature families from [`inspect_with_algorithms`].
+pub fn inspect_all_with_algorithms(
+    name: ServerName<'static>,
+    endpoint: impl ToSocketAddrs,
+    threshold: Duration,
+    algorithms: &[PublicKeyAlgorithm],
+) -> Result<Vec<Inspection>> {
+    let mut seen = std::collections::HashSet::new();
+    Ok(endpoint
+        .to_socket_addrs()?
+        .filter(|addr| seen.insert(*addr))
+        .map(move |addr| {
+            (
+                addr,
+                inspect_with_algorithms(name.clone(), addr, threshold, algorithms),
+            )
+        })
+        .collect())
+}
+
 /// Public key families advertised in the TLS signature algorithms extension.
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum PublicKeyAlgorithm {
@@ -178,6 +215,31 @@ mod tests {
         assert_eq!(check(80), None);
         assert_eq!(check(81), Some("expires soon"));
         assert_eq!(check(101), Some("expired"));
+    }
+
+    #[test]
+    fn inspect_all_continues_after_failure() {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = first.local_addr().unwrap();
+        let b = second.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for listener in [first, second] {
+                drop(listener.accept().unwrap());
+                drop(listener);
+            }
+        });
+        let results = inspect_all(
+            ServerName::try_from("localhost").unwrap(),
+            &[a, a, b][..],
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, a);
+        assert_eq!(results[1].0, b);
+        assert!(results.iter().all(|(_, result)| result.is_err()));
+        server.join().unwrap();
     }
 
     #[test]

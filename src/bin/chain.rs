@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use rustls::pki_types::ServerName;
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -24,6 +24,9 @@ struct Opt {
     /// Advertise only these public key algorithms (comma-separated).
     #[arg(long, value_enum, value_delimiter = ',', ignore_case = true)]
     pubkey_algorithms: Vec<tls_tools::chain::PublicKeyAlgorithm>,
+    /// Try each public key family separately, optionally limited by --pubkey-algorithms.
+    #[arg(long)]
+    each_pubkey_algorithm: bool,
     /// Inspect every distinct resolved address and report failures individually.
     #[arg(long)]
     all: bool,
@@ -44,7 +47,7 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
     let endpoint = opt.family.filter(endpoint);
     let name = ServerName::try_from(opt.target.clone())?;
     let threshold = std::time::Duration::from_secs(u64::from(opt.warn_days) * 86400);
-    if !opt.all {
+    if !opt.all && !opt.each_pubkey_algorithm {
         let chain =
             chain::inspect_with_algorithms(name, endpoint, threshold, &opt.pubkey_algorithms)?;
         if opt.json {
@@ -55,25 +58,53 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
         return Ok(ExitCode::SUCCESS);
     }
 
-    let results = if opt.pubkey_algorithms.is_empty() {
-        chain::inspect_all(name, endpoint, threshold)?
+    let results: Vec<_> = if opt.each_pubkey_algorithm {
+        chain::inspect_each_algorithm(&name, endpoint, threshold, &opt.pubkey_algorithms, opt.all)?
+            .into_iter()
+            .map(|(addr, family, result)| {
+                let label = family
+                    .to_possible_value()
+                    .expect("public algorithm")
+                    .get_name()
+                    .to_owned();
+                (addr, Some(label), result)
+            })
+            .collect()
     } else {
-        chain::inspect_all_with_algorithms(name, endpoint, threshold, &opt.pubkey_algorithms)?
+        let inspections = if opt.pubkey_algorithms.is_empty() {
+            chain::inspect_all(name, endpoint, threshold)?
+        } else {
+            chain::inspect_all_with_algorithms(name, endpoint, threshold, &opt.pubkey_algorithms)?
+        };
+        inspections
+            .into_iter()
+            .map(|(addr, result)| (addr, None, result))
+            .collect()
     };
     anyhow::ensure!(!results.is_empty(), "no addresses resolved");
     if opt.json {
         let reports: Vec<_> = results
             .iter()
-            .map(|(addr, result)| match result {
-                Ok(chain) => serde_json::json!({"endpoint": addr, "chain": chain}),
-                Err(err) => serde_json::json!({"endpoint": addr, "error": err.to_string()}),
+            .map(|(addr, family, result)| {
+                let mut report = match result {
+                    Ok(chain) => serde_json::json!({"endpoint": addr, "chain": chain}),
+                    Err(err) => serde_json::json!({"endpoint": addr, "error": err.to_string()}),
+                };
+                if let Some(family) = family {
+                    report["pubkey_algorithm"] = family.clone().into();
+                }
+                report
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&reports)?);
     } else {
-        let reports = results
-            .iter()
-            .map(|(addr, result)| (format!("Endpoint: {addr}"), result));
+        let reports = results.iter().map(|(addr, family, result)| {
+            let label = match family {
+                Some(family) => format!("Endpoint: {addr} ({family})"),
+                None => format!("Endpoint: {addr}"),
+            };
+            (label, result)
+        });
         for (labels, result) in group_reports(&opt.target, reports)? {
             println!("{}", labels.join("\n"));
             match result {
@@ -83,11 +114,16 @@ fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<Exit
             println!();
         }
     }
-    Ok(if results.iter().any(|(_, result)| result.is_err()) {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(
+        if results
+            .chunk_by(|a, b| a.0 == b.0)
+            .any(|group| group.iter().all(|(_, _, result)| result.is_err()))
+        {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        },
+    )
 }
 
 type Report = tls_tools::Result<Vec<chain::Certificate>>;

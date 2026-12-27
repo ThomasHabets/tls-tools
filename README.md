@@ -17,6 +17,8 @@ algorithms, validity dates and time remaining.
 ```sh
 tls-chain example.com
 tls-chain example.com --all --json
+tls-chain www.google.com --each-pubkey-algorithm
+tls-chain example.com --all --each-pubkey-algorithm --pubkey-algorithms rsa,ecdsa
 tls-chain example.com --pubkey-algorithms rsa,ed25519
 tls-chain example.com -p 8443 --warn-days 7
 tls-chain example.com --endpoint 192.0.2.1:443 --json
@@ -27,6 +29,13 @@ endpoint. Text output lists matching endpoints together and shows the first
 observation’s countdown. Different warnings stay separate. JSON output contains one object per address with `endpoint` and
 either `chain` or `error`. The command reports all results before exiting
 with a nonzero status if any address failed.
+
+With `--each-pubkey-algorithm`, try each family in a separate handshake
+on the first reachable address, or on every address with `--all`.
+Supply `--pubkey-algorithms` to try a subset. Text groups matching chains
+and errors across addresses and families. JSON includes `pubkey_algorithm`
+for each attempt. Rejected families are reported. Each address needs at
+least one successful handshake for the command to succeed.
 
 Use `--pubkey-algorithms` to limit which signature schemes the client
 advertises during the handshake. Choose one or more of `rsa`, `ecdsa`,

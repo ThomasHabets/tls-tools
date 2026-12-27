@@ -132,7 +132,7 @@ pub fn inspect_all_with_algorithms(
 }
 
 /// Public key families advertised in the TLS signature algorithms extension.
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum PublicKeyAlgorithm {
     /// RSA-PSS and RSA PKCS#1.
     Rsa,
@@ -168,11 +168,72 @@ impl PublicKeyAlgorithm {
     }
 }
 
+/// Endpoint, advertised family and outcome of a single handshake.
+pub type AlgorithmInspection = (SocketAddr, PublicKeyAlgorithm, Result<Vec<Certificate>>);
+
+/// Inspect with one advertised family per connection. Empty selects every
+/// family. Pin the first reachable TCP address unless all addresses are requested.
+/// As with [`inspect`], trust and hostname checks are disabled.
+pub fn inspect_each_algorithm(
+    name: &ServerName<'_>,
+    endpoint: impl ToSocketAddrs,
+    threshold: Duration,
+    algorithms: &[PublicKeyAlgorithm],
+    all_addresses: bool,
+) -> Result<Vec<AlgorithmInspection>> {
+    use clap::ValueEnum;
+    let mut families = Vec::new();
+    for &family in if algorithms.is_empty() {
+        PublicKeyAlgorithm::value_variants()
+    } else {
+        algorithms
+    } {
+        if !families.contains(&family) {
+            families.push(family);
+        }
+    }
+    // Reuse the first socket so selecting a reachable address costs no extra connection.
+    let (addresses, mut first) = if all_addresses {
+        let mut seen = std::collections::HashSet::new();
+        (
+            endpoint
+                .to_socket_addrs()?
+                .filter(|a| seen.insert(*a))
+                .collect::<Vec<_>>(),
+            None,
+        )
+    } else {
+        let socket = TcpStream::connect(endpoint)?;
+        (vec![socket.peer_addr()?], Some(socket))
+    };
+    let mut results = Vec::new();
+    for addr in addresses {
+        for &family in &families {
+            let result = first
+                .take()
+                .map_or_else(|| TcpStream::connect(addr), Ok)
+                .map_err(Error::from)
+                .and_then(|socket| inspect_stream(name.to_owned(), socket, threshold, &[family]));
+            results.push((addr, family, result));
+        }
+    }
+    Ok(results)
+}
+
 /// Like [`inspect`], advertising only the selected signature families.
 /// An empty slice preserves the provider defaults.
 pub fn inspect_with_algorithms(
     name: ServerName<'static>,
     endpoint: impl ToSocketAddrs,
+    threshold: Duration,
+    algorithms: &[PublicKeyAlgorithm],
+) -> Result<Vec<Certificate>> {
+    inspect_stream(name, TcpStream::connect(endpoint)?, threshold, algorithms)
+}
+
+fn inspect_stream(
+    name: ServerName<'static>,
+    mut stream: TcpStream,
     threshold: Duration,
     algorithms: &[PublicKeyAlgorithm],
 ) -> Result<Vec<Certificate>> {
@@ -191,7 +252,6 @@ pub fn inspect_with_algorithms(
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name)?;
-    let mut stream = TcpStream::connect(endpoint)?;
     conn.complete_io(&mut stream)?;
     let now = ASN1Time::now().timestamp();
     conn.peer_certificates()
@@ -240,6 +300,51 @@ mod tests {
         assert_eq!(results[1].0, b);
         assert!(results.iter().all(|(_, result)| result.is_err()));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn each_hello_advertises_one_family() {
+        use PublicKeyAlgorithm::{Ecdsa, Rsa};
+        use clap::ValueEnum;
+        for (requested, expected, all) in [
+            (vec![], PublicKeyAlgorithm::value_variants().to_vec(), false),
+            (vec![Ecdsa, Rsa, Ecdsa], vec![Ecdsa, Rsa], true),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let families = expected.clone();
+            let server = std::thread::spawn(move || {
+                for family in families {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut acceptor = rustls::server::Acceptor::default();
+                    loop {
+                        assert_ne!(acceptor.read_tls(&mut socket).unwrap(), 0);
+                        if let Some(accepted) = acceptor.accept().unwrap() {
+                            let hello = accepted.client_hello();
+                            let schemes = hello.signature_schemes();
+                            assert_ne!(schemes, []);
+                            assert!(schemes.iter().all(|s| family.supports(*s)));
+                            break;
+                        }
+                    }
+                }
+            });
+            let results = inspect_each_algorithm(
+                &ServerName::try_from("localhost").unwrap(),
+                &[addr, addr][..],
+                Duration::ZERO,
+                &requested,
+                all,
+            )
+            .unwrap();
+            assert_eq!(results.len(), expected.len());
+            for ((endpoint, family, result), wanted) in results.into_iter().zip(expected) {
+                assert_eq!(endpoint, addr);
+                assert_eq!(family, wanted);
+                assert!(result.is_err());
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]

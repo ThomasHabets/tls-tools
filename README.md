@@ -21,8 +21,8 @@ $ tls-chain --all --each-pubkey-algorithm blog.habets.se
 Endpoint: [2606:4700:3031::ac43:8344]:443 (rsa)
 Endpoint: [2606:4700:3031::ac43:8344]:443 (ed25519)
 Endpoint: [2606:4700:3031::ac43:8344]:443 (ml-dsa)
-[… and all other endpoints too, since this domain
-doesn't have those cert key types …]
+# [… and all other endpoints too, since this domain
+# doesn't have those cert key types …]
   Error: received fatal alert: HandshakeFailure
 
 Endpoint: [2606:4700:3031::ac43:8344]:443 (ecdsa)

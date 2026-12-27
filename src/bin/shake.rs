@@ -11,6 +11,8 @@ use log::{debug, info};
     reason = "Each flag is an independent CLI switch"
 )]
 struct Opt {
+    #[command(flatten)]
+    family: tls_tools::AddressFamily,
     #[clap(short, default_value = "warn")]
     verbose: log::LevelFilter,
 
@@ -62,6 +64,14 @@ struct Opt {
 
     #[clap(help = "Target to connect to, excluding port.")]
     addr: String,
+}
+
+fn host_for_authority(host: &str) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
 }
 
 fn main() -> Result<()> {
@@ -119,14 +129,11 @@ fn main() -> Result<()> {
         Arc::new(config)
     };
 
-    let host = &opt.addr;
-    // TODO: support IPv6 literals.
-
-    let hostport = if let Some(endpoint) = opt.endpoint {
-        endpoint
-    } else {
-        host.to_owned() + ":" + &opt.port.to_string()
-    };
+    let host = host_for_authority(&opt.addr);
+    let hostport = opt.family.filter(
+        opt.endpoint
+            .unwrap_or_else(|| format!("{host}:{}", opt.port)),
+    );
     let request = if let Some(url) = opt.http_get {
         Some(format!(
             "GET {url} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n"

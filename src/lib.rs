@@ -52,6 +52,9 @@ pub enum Error {
     Format(#[from] std::fmt::Error),
 }
 
+mod address;
+pub use address::AddressFamily;
+
 /// Inspect server-supplied certificates.
 pub mod chain;
 

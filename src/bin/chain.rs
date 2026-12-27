@@ -7,6 +7,8 @@ use tls_tools::chain;
 #[derive(Parser)]
 #[command(version)]
 struct Opt {
+    #[command(flatten)]
+    family: tls_tools::AddressFamily,
     /// DNS name or IP address.
     target: String,
     /// TCP port.
@@ -38,6 +40,7 @@ fn main() -> anyhow::Result<ExitCode> {
 }
 
 fn run(opt: &Opt, endpoint: impl std::net::ToSocketAddrs) -> anyhow::Result<ExitCode> {
+    let endpoint = opt.family.filter(endpoint);
     let name = ServerName::try_from(opt.target.clone())?;
     let threshold = std::time::Duration::from_secs(u64::from(opt.warn_days) * 86400);
     if !opt.all {

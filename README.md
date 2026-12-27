@@ -4,6 +4,10 @@ Some random TLS inspection tools.
 
 The tools also aim to be usable as a library by other code.
 
+All tools accept `-4` for IPv4 only or `-6` for IPv6 only. By default both
+families are allowed. The restriction applies to every connection, including
+endpoint overrides and `tls-chain --all`.
+
 ## tls-chain
 
 Inspect every certificate sent by a TLS server, starting with the leaf.

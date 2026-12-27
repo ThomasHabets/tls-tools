@@ -35,6 +35,8 @@ use tls_tools::cross_resume::{Inconclusive, Test, Verdict};
 #[derive(Parser)]
 #[command(version, after_help = "<https://github.com/ThomasHabets/tls-tools>")]
 struct Opt {
+    #[command(flatten)]
+    family: tls_tools::AddressFamily,
     /// Server to obtain the session from, as host:port.
     #[arg(long, value_name = "HOST:PORT")]
     connect: String,
@@ -109,10 +111,10 @@ fn main() -> Result<()> {
         .tls
         .map_or_else(|| vec![TlsVersion::Tls13, TlsVersion::Tls12], |v| vec![v]);
 
-    let c1: Vec<_> = opt.connect.to_socket_addrs()?.collect();
+    let c1: Vec<_> = opt.family.filter(&opt.connect).to_socket_addrs()?.collect();
     let c2 = match opt.target_connect {
         None => c1.clone(),
-        Some(ref s) => s.to_socket_addrs()?.collect(),
+        Some(ref s) => opt.family.filter(s).to_socket_addrs()?.collect(),
     };
 
     println!("Checking all resolved combinations…");

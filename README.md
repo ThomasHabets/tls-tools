@@ -2,6 +2,12 @@
 
 Some random TLS inspection tools.
 
+<https://github.com/ThomasHabets/tls-tools>
+
+```sh
+$ cargo install --locked tls-tools
+```
+
 The tools also aim to be usable as a library by other code.
 
 All tools accept `-4` for IPv4 only or `-6` for IPv6 only. By default both

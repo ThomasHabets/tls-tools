@@ -14,43 +14,53 @@ Inspect every certificate sent by a TLS server, starting with the leaf.
 The report includes subject, issuer, serial number, public key and signature
 algorithms, validity dates and time remaining.
 
+Example of a cloudflare domain:
+
 ```sh
-tls-chain example.com
-tls-chain example.com --all --json
-tls-chain www.google.com --each-pubkey-algorithm
-tls-chain example.com --all --each-pubkey-algorithm --pubkey-algorithms rsa,ecdsa
-tls-chain example.com --pubkey-algorithms rsa,ed25519
-tls-chain example.com -p 8443 --warn-days 7
-tls-chain example.com --endpoint 192.0.2.1:443 --json
+$ tls-chain --all --each-pubkey-algorithm blog.habets.se
+Endpoint: [2606:4700:3031::ac43:8344]:443 (rsa)
+Endpoint: [2606:4700:3031::ac43:8344]:443 (ed25519)
+Endpoint: [2606:4700:3031::ac43:8344]:443 (ml-dsa)
+[… and all other endpoints too, since this domain
+doesn't have those cert key types …]
+  Error: received fatal alert: HandshakeFailure
+
+Endpoint: [2606:4700:3031::ac43:8344]:443 (ecdsa)
+Endpoint: [2606:4700:3030::6815:a58]:443 (ecdsa)
+Endpoint: 104.21.10.88:443 (ecdsa)
+Endpoint: 172.67.131.68:443 (ecdsa)
+Server chain for blog.habets.se (trust and hostname unchecked)
+
+Certificate #1 (leaf)
+  Subject:     CN=habets.se
+  Issuer:      C=US, O=Google Trust Services, CN=WE1
+  Serial:      46:1b:8a:c2:b2:b9:fd:41:0e:ed:f9:82:a9:cc:7a:a4
+  Public key:  id-ecPublicKey (prime256v1)
+  Signature:   ecdsa-with-SHA256
+  Valid from:  Dec  6 17:48:30 2026 +00:00
+  Valid until: Mar  6 18:48:15 2027 +00:00
+  Expiry:      69d 5h 11m 57s left
+
+Certificate #2
+  Subject:     C=US, O=Google Trust Services, CN=WE1
+  Issuer:      C=US, O=Google Trust Services LLC, CN=GTS Root R4
+  Serial:      7f:f3:19:77:97:2c:22:4a:76:15:5d:13:b6:d6:85:e3
+  Public key:  id-ecPublicKey (prime256v1)
+  Signature:   ecdsa-with-SHA384
+  Valid from:  Dec 13 09:00:00 2023 +00:00
+  Valid until: Feb 20 14:00:00 2029 +00:00
+  Expiry:      786d 0h 23m 42s left
+
+Certificate #3
+  Subject:     C=US, O=Google Trust Services LLC, CN=GTS Root R4
+  Issuer:      C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA
+  Serial:      7f:e5:30:bf:33:13:43:be:dd:82:16:10:49:3d:8a:1b
+  Public key:  id-ecPublicKey (secp384r1)
+  Signature:   sha256WithRSAEncryption
+  Valid from:  Nov 15 03:43:21 2023 +00:00
+  Valid until: Jan 28 00:00:42 2028 +00:00
+  Expiry:      396d 10h 24m 24s left
 ```
-
-With `--all`, inspect each distinct address of the target or overridden
-endpoint. Text output lists matching endpoints together and shows the first
-observation’s countdown. Different warnings stay separate. JSON output contains one object per address with `endpoint` and
-either `chain` or `error`. The command reports all results before exiting
-with a nonzero status if any address failed.
-
-With `--each-pubkey-algorithm`, try each family in a separate handshake
-on the first reachable address, or on every address with `--all`.
-Supply `--pubkey-algorithms` to try a subset. Text groups matching chains
-and errors across addresses and families. JSON includes `pubkey_algorithm`
-for each attempt. Rejected families are reported. Each address needs at
-least one successful handshake for the command to succeed.
-
-Use `--pubkey-algorithms` to limit which signature schemes the client
-advertises during the handshake. Choose one or more of `rsa`, `ecdsa`,
-`ed25519` and `ml-dsa`. For example, try `rsa` and `ecdsa` separately
-to see whether the server selects different certificates. A server with
-no compatible signing key may reject the handshake. By default the client
-advertises all supported schemes.
-
-Each certificate gets a warning if it has expired, is not yet valid, or has
-less than 30 days left by default. Use `--warn-days 0` to disable advance
-warnings. Warnings do not change the exit status. JSON includes a nullable
-`warning` and signed `seconds_remaining` for each certificate.
-
-The tool skips trust and hostname checks so you can inspect broken setups.
-It does not add missing intermediates or roots from a local trust store.
 
 ## tls-shake
 

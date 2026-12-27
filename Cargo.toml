@@ -24,6 +24,7 @@ tokio = { version = "1", default-features = false, features = ["macros", "rt",
 "rt-multi-thread", "net", "time", "io-util"], optional = true }
 tokio-rustls = { version = "0.26.6", default-features = false, optional = true }
 webpki-roots = "1.0.12"
+x509-parser = "0.18.1"
 
 [[bin]]
 name = "tls-cross-resume"
@@ -32,6 +33,10 @@ path = "src/bin/cross-resume.rs"
 [[bin]]
 name = "tls-shake"
 path = "src/bin/shake.rs"
+
+[[bin]]
+name = "tls-chain"
+path = "src/bin/chain.rs"
 
 [lib]
 name = "tls_tools"

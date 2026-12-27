@@ -4,6 +4,26 @@ Some random TLS inspection tools.
 
 The tools also aim to be usable as a library by other code.
 
+## tls-chain
+
+Inspect every certificate sent by a TLS server, starting with the leaf.
+The report includes subject, issuer, serial number, public key and signature
+algorithms, validity dates and time remaining.
+
+```sh
+tls-chain example.com
+tls-chain example.com -p 8443 --warn-days 7
+tls-chain example.com --endpoint 192.0.2.1:443 --json
+```
+
+Each certificate gets a warning if it has expired, is not yet valid, or has
+less than 30 days left by default. Use `--warn-days 0` to disable advance
+warnings. Warnings do not change the exit status. JSON includes a nullable
+`warning` and signed `seconds_remaining` for each certificate.
+
+The tool skips trust and hostname checks so you can inspect broken setups.
+It does not add missing intermediates or roots from a local trust store.
+
 ## tls-shake
 
 Performs a full handshake, prints some information, and then performs a second

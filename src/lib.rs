@@ -39,10 +39,21 @@ pub enum Error {
     /// The handshake did not provide the named result field.
     #[error("missing {0} after TLS handshake")]
     MissingHandshakeField(&'static str),
+    /// A peer certificate could not be parsed.
+    #[error("invalid X.509 certificate #{index}: {reason}")]
+    InvalidCertificate {
+        /// One-based position in the server chain.
+        index: usize,
+        /// Parser diagnostic.
+        reason: String,
+    },
     /// Formatting a diagnostic report failed.
     #[error(transparent)]
     Format(#[from] std::fmt::Error),
 }
+
+/// Inspect server-supplied certificates.
+pub mod chain;
 
 /// Measure TLS handshakes and collect negotiated parameters and response data.
 pub mod shake;

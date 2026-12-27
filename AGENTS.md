@@ -6,6 +6,7 @@
 * Never skip presubmits
 * Write tools like libraries, then binaries that use them
 * Binaries can use anyhow. Library cannot.
+* Ask before adding any dependency.
 
 ## Commit messages
 

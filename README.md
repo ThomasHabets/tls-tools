@@ -16,9 +16,9 @@ endpoint overrides and `tls-chain --all`.
 
 ## tls-chain
 
-Inspect every certificate sent by a TLS server, starting with the leaf.
-The report includes subject, issuer, serial number, public key and signature
-algorithms, validity dates and time remaining.
+Inspect every certificate sent by a TLS server, starting with the leaf.  The
+report includes subject, subject alternative names (SANs), issuer, serial
+number, public key and signature algorithms, validity dates and time remaining.
 
 Example of a cloudflare domain:
 

@@ -14,6 +14,8 @@ use crate::{Error, Result, ServerVerifier};
 pub struct Certificate {
     /// Subject distinguished name.
     pub subject: String,
+    /// Subject alternative names with type labels, in certificate order.
+    pub san: Vec<String>,
     /// Issuer distinguished name.
     pub issuer: String,
     /// Hexadecimal serial number.
@@ -48,6 +50,22 @@ fn warning(before: i64, after: i64, now: i64, threshold: Duration) -> Option<&'s
     }
 }
 
+fn format_san(name: &GeneralName<'_>) -> String {
+    match name {
+        GeneralName::DNSName(s) => format!("DNS:{s}"),
+        GeneralName::RFC822Name(s) => format!("email:{s}"),
+        GeneralName::URI(s) => format!("URI:{s}"),
+        GeneralName::IPAddress(bytes) => match **bytes {
+            [a, b, c, d] => format!("IP:{}", std::net::Ipv4Addr::new(a, b, c, d)),
+            _ => <[u8; 16]>::try_from(*bytes).map_or_else(
+                |_| name.to_string(),
+                |octets| format!("IP:{}", std::net::Ipv6Addr::from(octets)),
+            ),
+        },
+        _ => name.to_string(),
+    }
+}
+
 fn describe(der: &[u8], index: usize, now: i64, threshold: Duration) -> Result<Certificate> {
     let (rest, cert) = parse_x509_certificate(der).map_err(|e| Error::InvalidCertificate {
         index,
@@ -72,6 +90,15 @@ fn describe(der: &[u8], index: usize, now: i64, threshold: Duration) -> Result<C
     let after = validity.not_after.timestamp();
     Ok(Certificate {
         subject: cert.subject().to_string(),
+        san: cert
+            .subject_alternative_name()
+            .map_err(|e| Error::InvalidCertificate {
+                index,
+                reason: e.to_string(),
+            })?
+            .map_or_else(Vec::new, |ext| {
+                ext.value.general_names.iter().map(format_san).collect()
+            }),
         issuer: cert.issuer().to_string(),
         serial: cert.raw_serial_as_string(),
         public_key,
@@ -266,6 +293,21 @@ fn inspect_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subject_alternative_names() {
+        let generated = rcgen::generate_simple_self_signed(vec![
+            "*.example.org".into(),
+            "192.0.2.1".into(),
+            "2001:db8::1".into(),
+        ])
+        .unwrap();
+        let cert = describe(generated.cert.der(), 1, 0, Duration::ZERO).unwrap();
+        assert_eq!(
+            cert.san,
+            ["DNS:*.example.org", "IP:192.0.2.1", "IP:2001:db8::1"]
+        );
+    }
 
     #[test]
     fn validity_boundaries() {

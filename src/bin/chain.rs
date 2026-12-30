@@ -169,6 +169,9 @@ fn format_chain(
             if i == 0 { " (leaf)" } else { "" }
         )?;
         writeln!(out, "  Subject:     {}", c.subject.escape_debug())?;
+        for name in &c.san {
+            writeln!(out, "  SAN:         {}", name.escape_debug())?;
+        }
         writeln!(out, "  Issuer:      {}", c.issuer.escape_debug())?;
         writeln!(out, "  Serial:      {}", c.serial)?;
         writeln!(out, "  Public key:  {}", c.public_key)?;
@@ -205,6 +208,7 @@ mod tests {
     fn certificates(seconds: i64, warning: Option<&'static str>) -> Vec<chain::Certificate> {
         vec![chain::Certificate {
             subject: "CN=test".into(),
+            san: Vec::new(),
             issuer: "CN=issuer".into(),
             serial: "01".into(),
             public_key: "RSA".into(),
@@ -237,5 +241,20 @@ mod tests {
         assert_eq!(groups[0].0, ["a", "c"]);
         assert_eq!(groups[1].0, ["b", "e"]);
         assert_eq!(groups[2].0, ["d"]);
+    }
+
+    #[test]
+    fn distinct_sans_are_reported_separately() {
+        let first = Ok(certificates(10, None));
+        let mut other = certificates(10, None);
+        other[0].san.push("DNS:example.org".into());
+        assert!(
+            format_chain("test", &other, true)
+                .unwrap()
+                .contains("DNS:example.org")
+        );
+        let second = Ok(other);
+        let groups = group_reports("test", [("a".into(), &first), ("b".into(), &second)]).unwrap();
+        assert_eq!(groups.len(), 2);
     }
 }

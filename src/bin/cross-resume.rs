@@ -191,7 +191,7 @@ fn main() -> Result<()> {
             Verdict::Ok => {
                 ok += 1;
                 info!(
-                    "{version} {connect1} {connect2} => OK: the session was not resumed, and the connection was rejected"
+                    "{version} {connect1} {connect2} => OK: no sign of the session getting past the target's client certificate check"
                 );
             }
             Verdict::Inconclusive(Inconclusive::ResumedButRejected) => {
@@ -200,10 +200,10 @@ fn main() -> Result<()> {
                     "{version} {connect1} {connect2}  => INCONCLUSIVE: session resumed on the target, but the connection was then rejected"
                 );
             }
-            Verdict::Inconclusive(Inconclusive::Rejected) => {
+            Verdict::Inconclusive(Inconclusive::NoCertNeeded) => {
                 inconclusive += 1;
                 info!(
-                    "{version} {connect1} {connect2}  => INCONCLUSIVE: not resumed, yet accepted without a client certificate, unlike step 2"
+                    "{version} {connect1} {connect2}  => INCONCLUSIVE: session resumed on the target, but it does handshakes without a client certificate, and sent no reply to compare"
                 );
             }
             Verdict::Inconclusive(Inconclusive::ConnectionFailed(addr, ref error)) => {
@@ -212,14 +212,10 @@ fn main() -> Result<()> {
                     "{version} {connect1} {connect2}  => INCONCLUSIVE: ConnectionFailed({addr:?}, {error:?})"
                 );
             }
-            Verdict::Inconclusive(ref other) => {
-                inconclusive += 1;
-                info!("{version} {connect1} {connect2}  => INCONCLUSIVE: {other:?}");
-            }
             Verdict::Vulnerable => {
                 vulnerable += 1;
                 info!(
-                    "{version} {connect1} {connect2}  => VULNERABLE: session resumed on the target, mTLS bypassed"
+                    "{version} {connect1} {connect2}  => VULNERABLE: session resumed on the target, and got it past the client certificate check"
                 );
             }
         }

@@ -58,17 +58,30 @@ impl ProducesTickets for SniBlindTicketer {
     }
 }
 
+/// How the server keeps clients without a certificate out of `PROTECTED`.
+#[derive(Clone, Copy, PartialEq)]
+enum Guard {
+    /// Fail the handshake.
+    Tls,
+    /// Complete the handshake, then reply with an error. A resumed session
+    /// is taken as proof of an earlier certificate.
+    Http,
+    /// Not at all.
+    None,
+}
+
 struct Server {
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
     ticketer: Arc<dyn ProducesTickets>,
     /// Accept tickets no matter which SNI they were handed out for.
     sni_blind: bool,
+    guard: Guard,
 }
 
 impl Server {
     /// Start a server on a local port, and return its address.
-    fn spawn(sni_blind: bool) -> SocketAddr {
+    fn spawn(sni_blind: bool, guard: Guard) -> SocketAddr {
         let generated =
             rcgen::generate_simple_self_signed(vec![OPEN.to_string(), PROTECTED.to_string()])
                 .unwrap();
@@ -77,6 +90,7 @@ impl Server {
             key: PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()).into(),
             ticketer: rustls::crypto::aws_lc_rs::Ticketer::new().unwrap(),
             sni_blind,
+            guard,
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -96,7 +110,7 @@ impl Server {
         let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .unwrap();
-        let builder = if sni == PROTECTED {
+        let builder = if sni == PROTECTED && self.guard == Guard::Tls {
             // Nobody has a key for this CA, so nobody gets in.
             let mut roots = rustls::RootCertStore::empty();
             roots.add(self.cert.clone()).unwrap();
@@ -170,7 +184,13 @@ impl Server {
                 n => request.extend_from_slice(&buf[..n]),
             }
         }
-        tls.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{sni}\n").as_bytes())?;
+        let resumed = tls.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
+        let status = if sni == PROTECTED && self.guard == Guard::Http && !resumed {
+            "400 Bad Request"
+        } else {
+            "200 OK"
+        };
+        tls.write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{sni}\n").as_bytes())?;
         tls.conn.send_close_notify();
         tls.flush()
     }
@@ -194,7 +214,7 @@ fn test(addr: SocketAddr, version: TlsVersion) -> Test {
 
 #[test]
 fn detects_server_resuming_sessions_from_other_sni() {
-    let addr = Server::spawn(true);
+    let addr = Server::spawn(true, Guard::Tls);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
         let (verdict, log) = test(addr, version).run().unwrap();
         assert!(
@@ -206,7 +226,43 @@ fn detects_server_resuming_sessions_from_other_sni() {
 
 #[test]
 fn passes_server_refusing_sessions_from_other_sni() {
-    let addr = Server::spawn(false);
+    let addr = Server::spawn(false, Guard::Tls);
+    for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        let (verdict, log) = test(addr, version).run().unwrap();
+        assert!(
+            matches!(verdict, Verdict::Ok),
+            "{version}: {verdict:?}\n{log}"
+        );
+    }
+}
+
+#[test]
+fn detects_server_resuming_past_http_level_rejection() {
+    let addr = Server::spawn(true, Guard::Http);
+    for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        let (verdict, log) = test(addr, version).run().unwrap();
+        assert!(
+            matches!(verdict, Verdict::Vulnerable),
+            "{version}: {verdict:?}\n{log}"
+        );
+    }
+}
+
+#[test]
+fn passes_server_with_http_level_rejection_refusing_sessions() {
+    let addr = Server::spawn(false, Guard::Http);
+    for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+        let (verdict, log) = test(addr, version).run().unwrap();
+        assert!(
+            matches!(verdict, Verdict::Ok),
+            "{version}: {verdict:?}\n{log}"
+        );
+    }
+}
+
+#[test]
+fn passes_open_server_resuming_sessions_from_other_sni() {
+    let addr = Server::spawn(true, Guard::None);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
         let (verdict, log) = test(addr, version).run().unwrap();
         assert!(
@@ -219,7 +275,7 @@ fn passes_server_refusing_sessions_from_other_sni() {
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn async_detects_server_resuming_sessions_from_other_sni() {
-    let addr = Server::spawn(true);
+    let addr = Server::spawn(true, Guard::Tls);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
         // Spawning also checks that the future is Send.
         let (verdict, log) = tokio::spawn(async move { test(addr, version).run_async().await })
@@ -236,7 +292,7 @@ async fn async_detects_server_resuming_sessions_from_other_sni() {
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn async_passes_server_refusing_sessions_from_other_sni() {
-    let addr = Server::spawn(false);
+    let addr = Server::spawn(false, Guard::Tls);
     for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
         let (verdict, log) = test(addr, version).run_async().await.unwrap();
         assert!(

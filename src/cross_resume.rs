@@ -18,10 +18,9 @@ struct Attempt {
 /// Reason a check could not reach a definitive verdict.
 #[derive(Debug)]
 pub enum Inconclusive {
-    /// The control connection was accepted without a client certificate.
+    /// The target completes handshakes without a client certificate, and
+    /// the resumed connection got no reply to compare with the control's.
     NoCertNeeded,
-    /// Resumption was rejected, but the connection was accepted.
-    Rejected,
     /// The session resumed, but the connection was subsequently rejected.
     ResumedButRejected,
     /// The TCP connection failed at the given address with the supplied error.
@@ -35,7 +34,8 @@ pub enum Verdict {
     Ok,
     /// The observations were insufficient to classify the result.
     Inconclusive(Inconclusive),
-    /// The target appeared to accept a resumed session without a client certificate.
+    /// The target resumed a session from another server name, and so let in
+    /// a client it otherwise turns away, or gave it a different reply.
     Vulnerable,
 }
 
@@ -63,6 +63,13 @@ enum Outcome {
 impl Outcome {
     fn accepted(&self) -> bool {
         !matches!(self, Self::Rejected(_))
+    }
+    /// First line of the server's reply, if it sent one.
+    fn first_line(&self) -> Option<&[u8]> {
+        match self {
+            Self::Data(data) => data.split(|b| *b == b'\n').next(),
+            _ => None,
+        }
     }
     /// Classify the result of reading the server's reply into `buf`.
     fn from_read(read: std::io::Result<usize>, mut buf: Vec<u8>) -> Self {
@@ -92,7 +99,7 @@ impl std::fmt::Display for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Data(data) => {
-                let line = data.split(|b| *b == b'\n').next().unwrap_or_default();
+                let line = self.first_line().unwrap_or_default();
                 let line = String::from_utf8_lossy(&line[..line.len().min(80)]);
                 write!(
                     f,
@@ -308,6 +315,7 @@ impl Test {
             fresh: self.client_config(Resumption::disabled())?,
             source: format!("{:?} at {}", self.sni1, self.connect1),
             target: format!("{:?} at {}", self.sni2, self.connect2),
+            control: None,
         })
     }
 
@@ -385,6 +393,8 @@ struct Steps {
     fresh: Arc<rustls::ClientConfig>,
     source: String,
     target: String,
+    /// What the target did without a session, to compare with.
+    control: Option<Outcome>,
 }
 
 impl Steps {
@@ -411,26 +421,22 @@ impl Steps {
             "  2. Attempt nocert&nosession connect to {}\n     {}",
             self.target, control.outcome
         )?;
-        // A rejected handshake is the expected result here. TLS 1.2 servers
-        // turn away clients without a certificate before it completes.
-        Ok(
-            if matches!(control.outcome, Outcome::ConnectionFailed(..)) {
-                Some(control.outcome.into_verdict())
-            } else if control.outcome.accepted() {
-                Some(Verdict::Inconclusive(Inconclusive::NoCertNeeded))
-            } else if self.sessions == 0 {
-                Some(Verdict::Ok)
-            } else {
-                None
-            },
-        )
+        if matches!(control.outcome, Outcome::ConnectionFailed(..)) {
+            return Ok(Some(control.outcome.into_verdict()));
+        }
+        if self.sessions == 0 {
+            return Ok(Some(Verdict::Ok));
+        }
+        // Carry on even if the target let us in. It may just be saving its
+        // refusal for the reply, like an HTTP 400.
+        self.control = Some(control.outcome);
+        Ok(None)
     }
 
     /// Take the result of connecting to the target SNI with a session.
     fn resumed(&mut self, resumed: &Attempt) -> crate::Result<Verdict> {
         use std::fmt::Write;
 
-        let was_resumed = resumed.kind == Some(rustls::HandshakeKind::Resumed);
         writeln!(
             &mut self.log,
             "  3. Attempting to use session from {} with {}:\n     {}",
@@ -444,11 +450,133 @@ impl Steps {
                 None => "not completed".into(),
             }
         )?;
-        Ok(match (was_resumed, resumed.outcome.accepted()) {
-            (true, true) => Verdict::Vulnerable,
-            (true, false) => Verdict::Inconclusive(Inconclusive::ResumedButRejected),
-            (false, true) => Verdict::Inconclusive(Inconclusive::Rejected),
-            (false, false) => Verdict::Ok,
-        })
+        // A server that doesn't take the session is not fooled by it,
+        // whatever it then makes of the full handshake.
+        if resumed.kind != Some(rustls::HandshakeKind::Resumed) {
+            return Ok(Verdict::Ok);
+        }
+        if !resumed.outcome.accepted() {
+            return Ok(Verdict::Inconclusive(Inconclusive::ResumedButRejected));
+        }
+        // A rejected handshake is what to expect of the control. TLS 1.2
+        // servers turn away clients without a certificate before it completes.
+        let control = self.control.as_ref().filter(|c| c.accepted());
+        let Some(control) = control else {
+            return Ok(Verdict::Vulnerable);
+        };
+
+        // The target does handshakes with anyone, so resuming is no feat.
+        // What matters is if the session changed what the target had to say.
+        let (verdict, note) = match (control.first_line(), resumed.outcome.first_line()) {
+            (_, None) => (
+                Verdict::Inconclusive(Inconclusive::NoCertNeeded),
+                "no reply to compare with step 2",
+            ),
+            (Some(before), Some(after)) if before == after => {
+                (Verdict::Ok, "same reply as in step 2")
+            }
+            (_, Some(_)) => (Verdict::Vulnerable, "not the same reply as in step 2"),
+        };
+        writeln!(&mut self.log, "     {note}")?;
+        Ok(verdict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps() -> Steps {
+        Test {
+            version: TlsVersion::Tls13,
+            connect1: ([192, 0, 2, 1], 443).into(),
+            connect2: ([192, 0, 2, 2], 443).into(),
+            sni1: ServerName::try_from("open.example").unwrap(),
+            sni2: ServerName::try_from("protected.example").unwrap(),
+            timeout: std::time::Duration::from_secs(1),
+            insecure: true,
+            send_request: true,
+            ca_file: None,
+        }
+        .steps()
+        .unwrap()
+    }
+
+    fn attempt(kind: rustls::HandshakeKind, outcome: Outcome) -> Attempt {
+        Attempt {
+            kind: Some(kind),
+            outcome,
+        }
+    }
+
+    use rustls::HandshakeKind::{Full, Resumed};
+
+    fn rejected() -> Outcome {
+        Outcome::Rejected(std::io::ErrorKind::ConnectionReset.into())
+    }
+
+    fn data(reply: &str) -> Outcome {
+        Outcome::Data(reply.as_bytes().to_vec())
+    }
+
+    /// Verdict after the given control outcome and resumption attempt.
+    fn verdict(control: Outcome, kind: rustls::HandshakeKind, outcome: Outcome) -> Verdict {
+        let mut steps = steps();
+        steps.sessions = 1;
+        let early = steps.controlled(attempt(Full, control)).unwrap();
+        assert!(early.is_none(), "{early:?}");
+        steps.resumed(&attempt(kind, outcome)).unwrap()
+    }
+
+    #[test]
+    fn not_resumed_is_ok_whether_or_not_accepted() {
+        let denied = || data("HTTP/1.1 400 Bad Request\r\n");
+        for control in [rejected, denied] {
+            for outcome in [Outcome::Idle, data("HTTP/1.1 200 OK\r\n"), rejected()] {
+                let got = verdict(control(), Full, outcome);
+                assert!(matches!(got, Verdict::Ok), "{got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn resumed_past_tls_rejection_is_vulnerable_only_if_accepted() {
+        let got = verdict(rejected(), Resumed, Outcome::Idle);
+        assert!(matches!(got, Verdict::Vulnerable), "{got:?}");
+        let got = verdict(rejected(), Resumed, rejected());
+        assert!(
+            matches!(got, Verdict::Inconclusive(Inconclusive::ResumedButRejected)),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn resumed_on_target_without_tls_rejection_compares_replies() {
+        let ok = "HTTP/1.1 200 OK\r\nDate: now\r\n";
+        let ok_later = "HTTP/1.1 200 OK\r\nDate: later\r\n";
+        let denied = "HTTP/1.1 400 Bad Request\r\n";
+
+        let got = verdict(data(ok), Resumed, data(ok_later));
+        assert!(matches!(got, Verdict::Ok), "{got:?}");
+
+        for control in [data(denied), Outcome::Idle, Outcome::Empty] {
+            let got = verdict(control, Resumed, data(ok));
+            assert!(matches!(got, Verdict::Vulnerable), "{got:?}");
+        }
+
+        for control in [data(denied), Outcome::Idle] {
+            let got = verdict(control, Resumed, Outcome::Idle);
+            assert!(
+                matches!(got, Verdict::Inconclusive(Inconclusive::NoCertNeeded)),
+                "{got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_to_resume_is_ok() {
+        let mut steps = steps();
+        let verdict = steps.controlled(attempt(Full, Outcome::Idle)).unwrap();
+        assert!(matches!(verdict, Some(Verdict::Ok)), "{verdict:?}");
     }
 }

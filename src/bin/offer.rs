@@ -5,8 +5,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use indicatif::{ProgressBar, ProgressStyle};
+#[cfg(feature = "rayon")]
+use rayon::prelude::*;
 use rustls::pki_types::ServerName;
-use tls_tools::{AddressFamily, TlsVersion};
+use tls_tools::{AddressFamily, TlsVersion, offer};
 
 #[derive(Parser)]
 #[command(version, about = "List TLS algorithms accepted by a server")]
@@ -60,17 +63,32 @@ fn main() -> Result<()> {
         .tls_version
         .as_ref()
         .map_or(&all_versions[..], std::slice::from_ref);
-    let accepted = tls_tools::offer::probe(
-        endpoint,
-        &target,
-        versions,
-        roots.as_ref(),
-        Duration::from_secs(opt.timeout),
-    )
-    .with_context(|| format!("probing {endpoint}"))?;
+    let probes = offer::prepare_probes(versions, roots.as_ref());
+    let progress = ProgressBar::new(probes.len() as u64).with_style(ProgressStyle::with_template(
+        "Probing TLS [{wide_bar}] {pos}/{len} ({eta})",
+    )?);
+    progress.tick();
+    let timeout = Duration::from_secs(opt.timeout);
+
+    #[cfg(feature = "rayon")]
+    let probes = probes.into_par_iter();
+    #[cfg(not(feature = "rayon"))]
+    let probes = probes.into_iter();
+
+    let results = probes.map(|probe| {
+        let result = probe.run(endpoint, &target, timeout);
+        progress.inc(1);
+        result
+    });
+    #[cfg(feature = "rayon")]
+    let results = results.collect::<Vec<_>>();
+
+    let accepted = offer::collect_results(results);
+    progress.finish_and_clear();
+    let accepted = accepted.with_context(|| format!("probing {endpoint}"))?;
 
     let mut output = io::stdout().lock();
     writeln!(output, "Endpoint: {endpoint}")?;
-    tls_tools::offer::write_report(&mut output, &accepted)?;
+    offer::write_report(&mut output, &accepted)?;
     Ok(())
 }

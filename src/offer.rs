@@ -4,8 +4,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "rayon")]
-use rayon::prelude::*;
 use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs::{ALL_CIPHER_SUITES, ALL_KX_GROUPS, default_provider};
 use rustls::pki_types::ServerName;
@@ -35,8 +33,7 @@ pub struct AcceptedOffer {
 /// signature scheme. Pass trust roots to authenticate the server certificate
 /// or `None` to skip certificate and hostname validation while still checking
 /// the handshake signature. The timeout applies to connect, reads, and writes
-/// individually. With the `rayon` feature, probes run in parallel on Rayon's
-/// thread pool.
+/// individually. This convenience function runs probes sequentially.
 ///
 /// Returns the accepted combinations. If none succeed, returns the last
 /// handshake error, if any. Individual handshake errors are logged at debug
@@ -48,6 +45,25 @@ pub fn probe(
     roots: Option<&Arc<RootCertStore>>,
     timeout: Duration,
 ) -> crate::Result<Vec<AcceptedOffer>> {
+    collect_results(
+        prepare_probes(versions, roots)
+            .into_iter()
+            .map(|probe| probe.run(endpoint, host, timeout)),
+    )
+}
+
+/// An individual handshake probe with a fixed algorithm offer.
+pub struct Probe {
+    offer: AcceptedOffer,
+    config: Arc<ClientConfig>,
+}
+
+/// Prepare probes in reporting order without opening network connections.
+///
+/// Pass trust roots to authenticate the server certificate or `None` to skip
+/// certificate and hostname validation while still checking handshake signatures.
+#[must_use]
+pub fn prepare_probes(versions: &[TlsVersion], roots: Option<&Arc<RootCertStore>>) -> Vec<Probe> {
     let provider = default_provider();
     let signatures = provider.signature_verification_algorithms.mapping;
     let mut probes = Vec::new();
@@ -94,23 +110,23 @@ pub fn probe(
                         key_exchange: group.name(),
                         signature_scheme: signature.0,
                     };
-                    probes.push((offer, Arc::new(config)));
+                    probes.push(Probe {
+                        offer,
+                        config: Arc::new(config),
+                    });
                 }
             }
         }
     }
 
-    #[cfg(feature = "rayon")]
-    let probes = probes.into_par_iter();
-    #[cfg(not(feature = "rayon"))]
-    let probes = probes.into_iter();
+    probes
+}
 
-    let results = probes.map(|(offer, config)| probe_one(endpoint, host, timeout, offer, config));
-    // The indexed parallel iterator preserves probe order when collected,
-    // including which handshake error is returned when every probe fails.
-    #[cfg(feature = "rayon")]
-    let results = results.collect::<Vec<_>>();
-
+/// Collect accepted offers in input order. Return the last handshake error
+/// if none succeed, or propagate an error that prevented a probe from running.
+pub fn collect_results(
+    results: impl IntoIterator<Item = crate::Result<ProbeOutcome>>,
+) -> crate::Result<Vec<AcceptedOffer>> {
     let mut accepted = Vec::new();
     let mut last_error = None;
     for result in results {
@@ -128,44 +144,53 @@ pub fn probe(
     Ok(accepted)
 }
 
-enum ProbeOutcome {
+/// The result of attempting a handshake with a fixed algorithm offer.
+pub enum ProbeOutcome {
+    /// The handshake completed with the offered algorithms.
     Accepted(AcceptedOffer),
+    /// The handshake failed after connecting.
     HandshakeError(io::Error),
+    /// The handshake completed with a different key exchange group.
     DifferentGroup,
 }
 
-fn probe_one(
-    endpoint: SocketAddr,
-    host: &ServerName<'static>,
-    timeout: Duration,
-    offer: AcceptedOffer,
-    config: Arc<ClientConfig>,
-) -> crate::Result<ProbeOutcome> {
-    let mut conn = ClientConnection::new(config, host.clone())?;
-    let mut socket = TcpStream::connect_timeout(&endpoint, timeout)?;
-    socket.set_read_timeout(Some(timeout))?;
-    socket.set_write_timeout(Some(timeout))?;
-    let outcome = match conn.complete_io(&mut socket) {
-        Ok(_)
-            if conn
-                .negotiated_key_exchange_group()
-                .is_some_and(|g| g.name() == offer.key_exchange) =>
-        {
-            ProbeOutcome::Accepted(offer)
-        }
-        Ok(_) => ProbeOutcome::DifferentGroup,
-        Err(err) => {
-            log::debug!(
-                "{} {:?} {:?} {:?}: {err}",
-                offer.version,
-                offer.cipher_suite,
-                offer.key_exchange,
-                offer.signature_scheme
-            );
-            ProbeOutcome::HandshakeError(err)
-        }
-    };
-    Ok(outcome)
+impl Probe {
+    /// Run the probe on a fresh TCP connection.
+    ///
+    /// The timeout applies separately to connecting, reading, and writing.
+    pub fn run(
+        self,
+        endpoint: SocketAddr,
+        host: &ServerName<'static>,
+        timeout: Duration,
+    ) -> crate::Result<ProbeOutcome> {
+        let Self { offer, config } = self;
+        let mut conn = ClientConnection::new(config, host.clone())?;
+        let mut socket = TcpStream::connect_timeout(&endpoint, timeout)?;
+        socket.set_read_timeout(Some(timeout))?;
+        socket.set_write_timeout(Some(timeout))?;
+        let outcome = match conn.complete_io(&mut socket) {
+            Ok(_)
+                if conn
+                    .negotiated_key_exchange_group()
+                    .is_some_and(|g| g.name() == offer.key_exchange) =>
+            {
+                ProbeOutcome::Accepted(offer)
+            }
+            Ok(_) => ProbeOutcome::DifferentGroup,
+            Err(err) => {
+                log::debug!(
+                    "{} {:?} {:?} {:?}: {err}",
+                    offer.version,
+                    offer.cipher_suite,
+                    offer.key_exchange,
+                    offer.signature_scheme
+                );
+                ProbeOutcome::HandshakeError(err)
+            }
+        };
+        Ok(outcome)
+    }
 }
 
 type Names = BTreeSet<String>;

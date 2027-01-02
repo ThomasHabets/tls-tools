@@ -94,14 +94,14 @@ fn main() -> Result<()> {
 
     let config = {
         let crypto = rustls::crypto::aws_lc_rs::default_provider();
-        info!("Cipher suites: {:?}", crypto.cipher_suites);
-        info!("KX groups: {:?}", crypto.kx_groups);
+        info!("Our Cipher suites: {:?}", crypto.cipher_suites);
+        info!("Our KX groups: {:?}", crypto.kx_groups);
         debug!(
-            "Signature algs {:?}",
+            "Our Signature algs {:?}",
             crypto.signature_verification_algorithms.all
         );
         debug!(
-            "Signature algs {:?}",
+            "Our Signature algs {:?}",
             crypto.signature_verification_algorithms.mapping
         );
 

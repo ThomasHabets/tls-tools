@@ -1,8 +1,77 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use clap::Parser;
 use log::{debug, info};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
+
+#[derive(Debug)]
+struct RecordingVerifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    scheme: Mutex<Option<SignatureScheme>>,
+}
+
+impl RecordingVerifier {
+    fn take_scheme(&self, handshake_kind: &str) -> Option<String> {
+        // Clear the recording before the next handshake.
+        let scheme = self.scheme.lock().unwrap().take();
+        if handshake_kind == "Resumed" {
+            Some("None (resumed)".to_owned())
+        } else {
+            scheme.map(|s| format!("{s:?}"))
+        }
+    }
+}
+
+impl ServerCertVerifier for RecordingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let verified = self.inner.verify_tls12_signature(message, cert, dss)?;
+        *self.scheme.lock().unwrap() = Some(dss.scheme);
+        Ok(verified)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let verified = self.inner.verify_tls13_signature(message, cert, dss)?;
+        *self.scheme.lock().unwrap() = Some(dss.scheme);
+        Ok(verified)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.inner.requires_raw_public_keys()
+    }
+
+    fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
+        self.inner.root_hint_subjects()
+    }
+}
 
 #[derive(clap::Parser, Debug)]
 #[command(version, after_help = "<https://github.com/ThomasHabets/tls-tools>")]
@@ -92,7 +161,7 @@ fn main() -> Result<()> {
         vec![&rustls::version::TLS12, &rustls::version::TLS13]
     };
 
-    let config = {
+    let (config, verifier) = {
         let crypto = rustls::crypto::aws_lc_rs::default_provider();
         info!("Our Cipher suites: {:?}", crypto.cipher_suites);
         info!("Our KX groups: {:?}", crypto.kx_groups);
@@ -105,18 +174,29 @@ fn main() -> Result<()> {
             crypto.signature_verification_algorithms.mapping
         );
 
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto))
-            .with_protocol_versions(&versions)?;
-        let mut config = if opt.insecure {
-            config
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(
-                    tls_tools::ServerVerifier::new().with_hostname_verification(false),
-                ))
+        let crypto = Arc::new(crypto);
+        let inner: Arc<dyn ServerCertVerifier> = if opt.insecure {
+            Arc::new(
+                tls_tools::ServerVerifier::new()
+                    .with_provider(crypto.clone())
+                    .with_hostname_verification(false),
+            )
         } else {
-            config.with_root_certificates(root_store)
-        }
-        .with_no_client_auth();
+            rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(root_store),
+                crypto.clone(),
+            )
+            .build()?
+        };
+        let verifier = Arc::new(RecordingVerifier {
+            inner,
+            scheme: Mutex::new(None),
+        });
+        let mut config = rustls::ClientConfig::builder_with_provider(crypto)
+            .with_protocol_versions(&versions)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
 
         if let Some(alpn) = opt.alpn {
             config.alpn_protocols = vec![alpn.bytes().collect()];
@@ -126,7 +206,7 @@ fn main() -> Result<()> {
         config.enable_early_data = true;
         assert!(config.enable_sni);
         assert!(config.enable_early_data);
-        Arc::new(config)
+        (Arc::new(config), verifier)
     };
 
     let host = host_for_authority(&opt.addr);
@@ -144,27 +224,12 @@ fn main() -> Result<()> {
         None
     };
     let host = rustls::pki_types::ServerName::try_from(opt.addr)?;
-    let res = tls_tools::shake::shake(
-        "initial",
-        config.clone(),
-        host.clone(),
-        &hostport,
-        request.as_deref(),
-        opt.contents,
-        !opt.disable_early_data,
-    )?;
-    if opt.json {
-        println!("{}", serde_json::to_string(&res)?);
-    } else {
-        print!("{res}");
-    }
-
-    for _ in 0..opt.resumptions {
-        if !opt.json {
+    for name in std::iter::once("initial").chain(std::iter::repeat_n("resume", opt.resumptions)) {
+        if name == "resume" && !opt.json {
             println!();
         }
-        let res = tls_tools::shake::shake(
-            "resume",
+        let mut res = tls_tools::shake::shake(
+            name,
             config.clone(),
             host.clone(),
             &hostport,
@@ -172,6 +237,7 @@ fn main() -> Result<()> {
             opt.contents,
             !opt.disable_early_data,
         )?;
+        res.signature_scheme = verifier.take_scheme(&res.handshake_kind);
         if opt.json {
             println!("{}", serde_json::to_string(&res)?);
         } else {

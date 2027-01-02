@@ -47,6 +47,9 @@ pub struct ConnectionResult {
     pub protocol_version: String,
     /// Negotiated cipher suite as formatted by rustls.
     pub cipher_suite: String,
+    /// Server handshake signature scheme, when recorded by the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_scheme: Option<String>,
     /// Elapsed time from the start of measurement through the handshake
     /// and any requested response reads.
     #[serde(rename = "total_time_ms", with = "milliseconds")]
@@ -89,6 +92,7 @@ impl ConnectionResult {
             key_exchange: String::new(),
             protocol_version: String::new(),
             cipher_suite: String::new(),
+            signature_scheme: None,
             total_time: Duration::ZERO,
             alpn: None,
             first_line: None,
@@ -202,6 +206,9 @@ impl core::fmt::Display for ConnectionResult {
         writeln!(f, "  Protocol version: {}", self.protocol_version)?;
         writeln!(f, "  Key exchange:     {}", self.key_exchange)?;
         writeln!(f, "  Cipher suite:     {}", self.cipher_suite)?;
+        if let Some(scheme) = &self.signature_scheme {
+            writeln!(f, "  Signature scheme: {scheme}")?;
+        }
         writeln!(f, "  ALPN protocol:    {:?}", self.alpn)?;
         if self.early_data_accepted {
             writeln!(f, "  Early data:       accepted")?;

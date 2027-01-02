@@ -26,6 +26,11 @@ under another version or combination. Version differences can reflect protocol
 constraints. Results apply to the printed TCP endpoint and the supplied TLS
 server name.
 
+Use `--all` to probe every distinct resolved endpoint and group identical
+reports. If any endpoint fails, the command reports the error and exits nonzero.
+Use `--concurrency` to set the maximum number of active probe connections across
+all endpoints. The default is 100.
+
 ```sh
 $ tls-offer blog.habets.se
 Endpoint: 104.21.10.88:443

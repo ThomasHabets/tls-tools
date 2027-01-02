@@ -53,6 +53,7 @@ pub fn probe(
 }
 
 /// An individual handshake probe with a fixed algorithm offer.
+#[derive(Clone)]
 pub struct Probe {
     offer: AcceptedOffer,
     config: Arc<ClientConfig>,

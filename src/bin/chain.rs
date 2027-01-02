@@ -6,7 +6,10 @@ use tls_tools::chain;
 
 /// Inspect the server's TLS certificate chain without verifying trust or hostname.
 #[derive(Parser)]
-#[command(version)]
+#[command(
+    version,
+    after_help = "Project URL: https://github.com/ThomasHabets/tls-tools"
+)]
 struct Opt {
     #[command(flatten)]
     family: tls_tools::AddressFamily,

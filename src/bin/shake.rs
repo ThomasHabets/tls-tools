@@ -74,7 +74,10 @@ impl ServerCertVerifier for RecordingVerifier {
 }
 
 #[derive(clap::Parser, Debug)]
-#[command(version, after_help = "<https://github.com/ThomasHabets/tls-tools>")]
+#[command(
+    version,
+    after_help = "Project URL: https://github.com/ThomasHabets/tls-tools"
+)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Each flag is an independent CLI switch"

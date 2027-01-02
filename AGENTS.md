@@ -7,6 +7,7 @@
 * Write tools like libraries, then binaries that use them
 * Binaries can use anyhow. Library cannot.
 * Ask before adding any dependency.
+* For any new tool, add the same `after_help` no flag struct.
 
 ## Commit messages
 

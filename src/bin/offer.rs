@@ -12,7 +12,11 @@ use rustls::pki_types::ServerName;
 use tls_tools::{AddressFamily, TlsVersion, offer};
 
 #[derive(Parser)]
-#[command(version, about = "List TLS algorithms accepted by a server")]
+#[command(
+    version,
+    about = "List TLS algorithms accepted by a server",
+    after_help = "Project URL: https://github.com/ThomasHabets/tls-tools"
+)]
 struct Opt {
     #[command(flatten)]
     family: AddressFamily,

@@ -33,7 +33,10 @@ use tls_tools::cross_resume::{Inconclusive, Test, Verdict};
 
 /// Test if a TLS session from one hostname resumes on another that needs mTLS.
 #[derive(Parser)]
-#[command(version, after_help = "<https://github.com/ThomasHabets/tls-tools>")]
+#[command(
+    version,
+    after_help = "Project URL: https://github.com/ThomasHabets/tls-tools"
+)]
 struct Opt {
     #[command(flatten)]
     family: tls_tools::AddressFamily,

@@ -5,10 +5,11 @@ Some random TLS inspection tools.
 <https://github.com/ThomasHabets/tls-tools>
 
 ```sh
-$ cargo install --locked tls-tools
+$ cargo install -F async,rayon --locked tls-tools
 ```
 
-The tools also aim to be usable as a library by other code.
+The tools also aim to be usable as a library by other code. Multi-parameter
+probes are MUCH faster with the `async` feature turned on, like above.
 
 All tools accept `-4` for IPv4 only or `-6` for IPv6 only. By default both
 families are allowed. The restriction applies to every connection, including

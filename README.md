@@ -55,7 +55,8 @@ self-signed test server, or `RUST_LOG=tls_tools::offer=debug` to see failed
 probes.
 
 The CLI shows probe progress on an interactive terminal. Build with
-`--features rayon` to run probes in parallel.
+`--features async` for concurrent Tokio probes or `--features rayon` for
+parallel blocking probes. If both features are enabled, the CLI uses Tokio.
 
 ## tls-chain
 

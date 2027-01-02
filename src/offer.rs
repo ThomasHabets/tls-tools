@@ -169,27 +169,55 @@ impl Probe {
         let mut socket = TcpStream::connect_timeout(&endpoint, timeout)?;
         socket.set_read_timeout(Some(timeout))?;
         socket.set_write_timeout(Some(timeout))?;
-        let outcome = match conn.complete_io(&mut socket) {
-            Ok(_)
-                if conn
+        let result = conn.complete_io(&mut socket).map(|_| {
+            conn.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name)
+        });
+        Ok(probe_outcome(offer, result))
+    }
+
+    /// Run the probe asynchronously on a fresh TCP connection.
+    ///
+    /// The timeout applies separately to connecting and to the full TLS handshake.
+    #[cfg(feature = "async")]
+    pub async fn run_async(
+        self,
+        endpoint: SocketAddr,
+        host: &ServerName<'static>,
+        timeout: Duration,
+    ) -> crate::Result<ProbeOutcome> {
+        let Self { offer, config } = self;
+        let socket = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(endpoint))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let connector = tokio_rustls::TlsConnector::from(config);
+        let result = tokio::time::timeout(timeout, connector.connect(host.clone(), socket))
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+            .map(|tls| {
+                tls.get_ref()
+                    .1
                     .negotiated_key_exchange_group()
-                    .is_some_and(|g| g.name() == offer.key_exchange) =>
-            {
-                ProbeOutcome::Accepted(offer)
-            }
-            Ok(_) => ProbeOutcome::DifferentGroup,
-            Err(err) => {
-                log::debug!(
-                    "{} {:?} {:?} {:?}: {err}",
-                    offer.version,
-                    offer.cipher_suite,
-                    offer.key_exchange,
-                    offer.signature_scheme
-                );
-                ProbeOutcome::HandshakeError(err)
-            }
-        };
-        Ok(outcome)
+                    .map(rustls::crypto::SupportedKxGroup::name)
+            });
+        Ok(probe_outcome(offer, result))
+    }
+}
+
+fn probe_outcome(offer: AcceptedOffer, result: io::Result<Option<NamedGroup>>) -> ProbeOutcome {
+    match result {
+        Ok(Some(group)) if group == offer.key_exchange => ProbeOutcome::Accepted(offer),
+        Ok(_) => ProbeOutcome::DifferentGroup,
+        Err(err) => {
+            log::debug!(
+                "{} {:?} {:?} {:?}: {err}",
+                offer.version,
+                offer.cipher_suite,
+                offer.key_exchange,
+                offer.signature_scheme
+            );
+            ProbeOutcome::HandshakeError(err)
+        }
     }
 }
 

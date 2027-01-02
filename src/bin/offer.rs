@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
-#[cfg(feature = "rayon")]
+#[cfg(all(not(feature = "async"), feature = "rayon"))]
 use rayon::prelude::*;
 use rustls::pki_types::ServerName;
 use tls_tools::{AddressFamily, TlsVersion, offer};
@@ -32,7 +32,9 @@ struct Opt {
     #[arg(long)]
     insecure: bool,
 
-    /// Timeout in seconds for each connect, read, or write.
+    /// Timeout in seconds for TCP connect and each blocking read or write.
+    ///
+    /// Async builds apply the timeout to TCP connect and the full TLS handshake.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     timeout: u64,
 
@@ -70,20 +72,29 @@ fn main() -> Result<()> {
     progress.tick();
     let timeout = Duration::from_secs(opt.timeout);
 
-    #[cfg(feature = "rayon")]
-    let probes = probes.into_par_iter();
-    #[cfg(not(feature = "rayon"))]
-    let probes = probes.into_iter();
+    #[cfg(feature = "async")]
+    let accepted = tokio::runtime::Runtime::new()
+        .context("creating async runtime")?
+        .block_on(run_async(probes, endpoint, &target, timeout, &progress));
 
-    let results = probes.map(|probe| {
-        let result = probe.run(endpoint, &target, timeout);
-        progress.inc(1);
-        result
-    });
-    #[cfg(feature = "rayon")]
-    let results = results.collect::<Vec<_>>();
+    #[cfg(not(feature = "async"))]
+    let accepted = {
+        #[cfg(feature = "rayon")]
+        let probes = probes.into_par_iter();
+        #[cfg(not(feature = "rayon"))]
+        let probes = probes.into_iter();
 
-    let accepted = offer::collect_results(results);
+        let results = probes.map(|probe| {
+            let result = probe.run(endpoint, &target, timeout);
+            progress.inc(1);
+            result
+        });
+        #[cfg(feature = "rayon")]
+        let results = results.collect::<Vec<_>>();
+
+        offer::collect_results(results)
+    };
+
     progress.finish_and_clear();
     let accepted = accepted.with_context(|| format!("probing {endpoint}"))?;
 
@@ -91,4 +102,33 @@ fn main() -> Result<()> {
     writeln!(output, "Endpoint: {endpoint}")?;
     offer::write_report(&mut output, &accepted)?;
     Ok(())
+}
+
+#[cfg(feature = "async")]
+async fn run_async(
+    probes: Vec<offer::Probe>,
+    endpoint: std::net::SocketAddr,
+    target: &ServerName<'static>,
+    timeout: Duration,
+    progress: &ProgressBar,
+) -> Result<Vec<offer::AcceptedOffer>> {
+    let mut results = Vec::with_capacity(probes.len());
+    let mut tasks: tokio::task::JoinSet<_> = probes
+        .into_iter()
+        .enumerate()
+        .map(|(index, probe)| {
+            let target = target.clone();
+            async move { (index, probe.run_async(endpoint, &target, timeout).await) }
+        })
+        .collect();
+    while let Some(result) = tasks.join_next().await {
+        progress.inc(1);
+        results.push(result?);
+    }
+    // JoinSet yields in completion order. Preserve the original order for
+    // error selection and reporting, as in the synchronous path.
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Ok(offer::collect_results(
+        results.into_iter().map(|(_, result)| result),
+    )?)
 }

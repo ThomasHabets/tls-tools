@@ -38,6 +38,10 @@ path = "src/bin/shake.rs"
 name = "tls-chain"
 path = "src/bin/chain.rs"
 
+[[bin]]
+name = "tls-offer"
+path = "src/bin/offer.rs"
+
 [lib]
 name = "tls_tools"
 path = "src/lib.rs"

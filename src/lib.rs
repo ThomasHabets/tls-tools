@@ -58,6 +58,8 @@ pub use address::AddressFamily;
 /// Inspect server-supplied certificates.
 pub mod chain;
 
+/// Probe which TLS algorithm combinations a server accepts.
+pub mod offer;
 /// Measure TLS handshakes and collect negotiated parameters and response data.
 pub mod shake;
 

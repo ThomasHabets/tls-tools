@@ -14,6 +14,46 @@ All tools accept `-4` for IPv4 only or `-6` for IPv6 only. By default both
 families are allowed. The restriction applies to every connection, including
 endpoint overrides and `tls-chain --all`.
 
+## tls-offer
+
+Runs fresh TLS 1.2 and TLS 1.3 handshakes with individual combinations of
+cipher suites, key exchange groups, and server signature schemes from the
+AWS-LC client. It lists accepted cipher suites (with their TLS versions),
+key exchange groups, and server signature schemes. The inconsistencies section
+shows where algorithms that completed a handshake had no successful handshake
+under another version or combination. Version differences can reflect protocol
+constraints. Results apply to the printed TCP endpoint and the supplied TLS
+server name.
+
+```sh
+$ tls-offer blog.habets.se
+Endpoint: 104.21.10.88:443
+Cipher suites
+  TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (TLS 1.2)
+  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 (TLS 1.2)
+  TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 (TLS 1.2)
+  TLS13_AES_128_GCM_SHA256 (TLS 1.3)
+  TLS13_AES_256_GCM_SHA384 (TLS 1.3)
+  TLS13_CHACHA20_POLY1305_SHA256 (TLS 1.3)
+Key exchange groups
+  X25519
+  X25519MLKEM768
+  secp256r1
+  secp384r1
+Signature schemes
+  ECDSA_NISTP256_SHA256
+  ECDSA_NISTP384_SHA384
+  ECDSA_NISTP521_SHA512
+Inconsistencies
+  ECDSA_NISTP256_SHA256 succeeded in TLS 1.2, with no successful handshake in TLS 1.3
+  ECDSA_NISTP521_SHA512 succeeded in TLS 1.2, with no successful handshake in TLS 1.3
+  X25519MLKEM768 succeeded in TLS 1.3, with no successful handshake in TLS 1.2
+```
+
+Certificate validation is enabled by default. Use `--insecure` for a
+self-signed test server, or `RUST_LOG=tls_tools::offer=debug` to see failed
+probes.
+
 ## tls-chain
 
 Inspect every certificate sent by a TLS server, starting with the leaf.  The

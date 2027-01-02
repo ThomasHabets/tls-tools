@@ -54,6 +54,8 @@ Certificate validation is enabled by default. Use `--insecure` for a
 self-signed test server, or `RUST_LOG=tls_tools::offer=debug` to see failed
 probes.
 
+Build with `--features rayon` to run probes in parallel.
+
 ## tls-chain
 
 Inspect every certificate sent by a TLS server, starting with the leaf.  The

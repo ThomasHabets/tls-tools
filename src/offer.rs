@@ -4,6 +4,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "rayon")]
+use rayon::prelude::*;
 use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs::{ALL_CIPHER_SUITES, ALL_KX_GROUPS, default_provider};
 use rustls::pki_types::ServerName;
@@ -33,7 +35,8 @@ pub struct AcceptedOffer {
 /// signature scheme. Pass trust roots to authenticate the server certificate
 /// or `None` to skip certificate and hostname validation while still checking
 /// the handshake signature. The timeout applies to connect, reads, and writes
-/// individually.
+/// individually. With the `rayon` feature, probes run in parallel on Rayon's
+/// thread pool.
 ///
 /// Returns the accepted combinations. If none succeed, returns the last
 /// handshake error, if any. Individual handshake errors are logged at debug
@@ -47,8 +50,7 @@ pub fn probe(
 ) -> crate::Result<Vec<AcceptedOffer>> {
     let provider = default_provider();
     let signatures = provider.signature_verification_algorithms.mapping;
-    let mut accepted = Vec::new();
-    let mut last_error = None;
+    let mut probes = Vec::new();
     for &version in versions {
         let protocol = version.rustls();
         for &suite in ALL_CIPHER_SUITES
@@ -92,31 +94,30 @@ pub fn probe(
                         key_exchange: group.name(),
                         signature_scheme: signature.0,
                     };
-                    let mut conn = ClientConnection::new(Arc::new(config), host.clone())?;
-                    let mut socket = TcpStream::connect_timeout(&endpoint, timeout)?;
-                    socket.set_read_timeout(Some(timeout))?;
-                    socket.set_write_timeout(Some(timeout))?;
-                    match conn.complete_io(&mut socket) {
-                        Ok(_)
-                            if conn
-                                .negotiated_key_exchange_group()
-                                .is_some_and(|g| g.name() == offer.key_exchange) =>
-                        {
-                            accepted.push(offer);
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            log::debug!(
-                                "{version} {:?} {:?} {:?}: {err}",
-                                offer.cipher_suite,
-                                offer.key_exchange,
-                                offer.signature_scheme
-                            );
-                            last_error = Some(err);
-                        }
-                    }
+                    probes.push((offer, Arc::new(config)));
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "rayon")]
+    let probes = probes.into_par_iter();
+    #[cfg(not(feature = "rayon"))]
+    let probes = probes.into_iter();
+
+    let results = probes.map(|(offer, config)| probe_one(endpoint, host, timeout, offer, config));
+    // The indexed parallel iterator preserves probe order when collected,
+    // including which handshake error is returned when every probe fails.
+    #[cfg(feature = "rayon")]
+    let results = results.collect::<Vec<_>>();
+
+    let mut accepted = Vec::new();
+    let mut last_error = None;
+    for result in results {
+        match result? {
+            ProbeOutcome::Accepted(offer) => accepted.push(offer),
+            ProbeOutcome::HandshakeError(err) => last_error = Some(err),
+            ProbeOutcome::DifferentGroup => {}
         }
     }
     if accepted.is_empty()
@@ -125,6 +126,46 @@ pub fn probe(
         return Err(err.into());
     }
     Ok(accepted)
+}
+
+enum ProbeOutcome {
+    Accepted(AcceptedOffer),
+    HandshakeError(io::Error),
+    DifferentGroup,
+}
+
+fn probe_one(
+    endpoint: SocketAddr,
+    host: &ServerName<'static>,
+    timeout: Duration,
+    offer: AcceptedOffer,
+    config: Arc<ClientConfig>,
+) -> crate::Result<ProbeOutcome> {
+    let mut conn = ClientConnection::new(config, host.clone())?;
+    let mut socket = TcpStream::connect_timeout(&endpoint, timeout)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let outcome = match conn.complete_io(&mut socket) {
+        Ok(_)
+            if conn
+                .negotiated_key_exchange_group()
+                .is_some_and(|g| g.name() == offer.key_exchange) =>
+        {
+            ProbeOutcome::Accepted(offer)
+        }
+        Ok(_) => ProbeOutcome::DifferentGroup,
+        Err(err) => {
+            log::debug!(
+                "{} {:?} {:?} {:?}: {err}",
+                offer.version,
+                offer.cipher_suite,
+                offer.key_exchange,
+                offer.signature_scheme
+            );
+            ProbeOutcome::HandshakeError(err)
+        }
+    };
+    Ok(outcome)
 }
 
 type Names = BTreeSet<String>;
